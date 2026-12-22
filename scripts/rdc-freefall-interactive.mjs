@@ -30,6 +30,7 @@ const responsesDir = path.join(sessionDir, 'responses');
 const toolsPath = path.join(sessionDir, 'tools.json');
 const journalPath = path.join(sessionDir, 'journal.jsonl');
 let recoveredRequests = [];
+const metrics = { completed: 0, failed: 0, queueMs: 0, executionMs: 0, last: null };
 
 let running = true;
 let requestOffset = 0;
@@ -53,6 +54,7 @@ function writeStatus(state, extra = {}) {
     processing: drainingRequests,
     stopping: stoppingRequests,
     recoveredRequests: recoveredRequests.slice(-100),
+    metrics: { ...metrics, averageQueueMs: metrics.completed ? Math.round(metrics.queueMs / metrics.completed) : null, averageExecutionMs: metrics.completed ? Math.round(metrics.executionMs / metrics.completed) : null },
     toolsPath,
     requestsPath,
     responsesDir,
@@ -108,6 +110,9 @@ function writeResponse(id, payload) {
 async function handleRequest(request) {
   const id = typeof request?.id === 'string' ? request.id : '';
   if (!id) return;
+  let startedAt = null;
+  let failed = false;
+  const queueMs = Math.max(0, performance.now() - (request.acceptedAt ?? performance.now()));
   try {
     if (request.sessionId !== sessionId) {
       throw new Error('Freefall RPC session changed.');
@@ -123,7 +128,9 @@ async function handleRequest(request) {
       ? request.arguments
       : {};
     journal(id, 'started', tool);
+    startedAt = performance.now();
     const result = await client.callTool({ name: tool, arguments: argumentsValue });
+    failed = result?.isError === true;
     writeResponse(id, {
       ok: true,
       id,
@@ -132,6 +139,7 @@ async function handleRequest(request) {
       completedAt: new Date().toISOString(),
     });
   } catch (error) {
+    failed = true;
     const message = error instanceof Error ? error.message : String(error);
     lastError = message;
     writeResponse(id, {
@@ -142,6 +150,14 @@ async function handleRequest(request) {
       completedAt: new Date().toISOString(),
     });
   } finally {
+    if (startedAt !== null) {
+      const executionMs = Math.round(performance.now() - startedAt);
+      metrics.completed++;
+      if (failed) metrics.failed++;
+      metrics.queueMs += queueMs;
+      metrics.executionMs += executionMs;
+      metrics.last = { tool: request.tool, queueMs: Math.round(queueMs), executionMs, failed };
+    }
     if (running) writeStatus('online');
   }
 }
@@ -204,6 +220,7 @@ async function pollRequests() {
       if (acceptedRequests.has(request.id) || fs.existsSync(safeResponsePath(request.id))) continue;
       journal(request.id, 'queued', request.tool);
       acceptedRequests.add(request.id);
+      request.acceptedAt = performance.now();
       const deadline = request.deadline ?? (Date.parse(request.createdAt) + 30_000);
       if (request.tool === 'freefall_stop' && request.sessionId === sessionId && Number.isFinite(deadline) && deadline > Date.now()) {
         if (stoppingRequests) {

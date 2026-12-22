@@ -912,10 +912,16 @@ function handleLocalChatCommand(text) {
       const status = JSON.parse(fs.readFileSync(freefallInteractiveStatusFile, 'utf8'));
       writeBody(' FREEFALL · ' + freefallInteractiveStatus());
       writeBody(`    Fila: ${status.queueDepth ?? 0} | Processando: ${status.processing ? 'sim' : 'não'} | Parando: ${status.stopping ? 'sim' : 'não'}`);
+      const metrics = status.metrics;
+      if (metrics) {
+        writeBody(`    RPC finalizadas: ${metrics.completed} | Falhas: ${metrics.failed}`);
+        writeBody(`    Média fila: ${metrics.averageQueueMs ?? '-'} ms | Execução: ${metrics.averageExecutionMs ?? '-'} ms`);
+        if (metrics.last) writeBody(`    Última: ${metrics.last.tool} | Fila: ${metrics.last.queueMs} ms | RPC: ${metrics.last.executionMs} ms`);
+      }
       const recovered = Array.isArray(status.recoveredRequests) ? status.recoveredRequests : [];
       writeBody(`    Recuperadas: ${recovered.length}`);
       for (const item of recovered.slice(-10)) {
-        writeBody(`    ${fit(item.id, 40)} · ${fit(item.tool, 40)} · ${item.state === 'not_started' ? 'não iniciada' : 'resultado desconhecido'}`);
+        writeBody(`    ${String(item.id).slice(0, 40)} · ${String(item.tool).slice(0, 40)} · ${item.state === 'not_started' ? 'não iniciada' : 'resultado desconhecido'}`);
       }
     } catch {
       writeBody(' Freefall: status indisponível.');
