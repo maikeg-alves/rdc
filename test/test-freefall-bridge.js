@@ -18,6 +18,11 @@ async function waitFor(read) {
 }
 export async function runTests() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rdc-freefall-test-'));
+  const previous = path.join(root, 'sessions', 'historical-test');
+  await fs.mkdir(path.join(previous, 'responses'), { recursive: true });
+  const records = [{ id: 'queued-test-001', state: 'queued' }, { id: 'started-test-001', state: 'started' }, { id: 'completed-test-001', state: 'started' }];
+  await fs.writeFile(path.join(previous, 'journal.jsonl'), records.map(record => JSON.stringify({ ...record, tool: 'freefall_echo' })).join('\n') + '\n');
+  await fs.writeFile(path.join(previous, 'responses', 'completed-test-001.json'), JSON.stringify({ id: 'completed-test-001', sessionId: 'historical-test', ok: true }));
   const bridge = spawn(process.execPath, [fileURLToPath(new URL('../scripts/rdc-freefall-interactive.mjs', import.meta.url))], {
     env: { ...process.env, RDC_FREEFALL_INTERACTIVE_DIR: root, RDC_FREEFALL_COMMAND: process.execPath,
       RDC_FREEFALL_ARGS: JSON.stringify([fileURLToPath(new URL('./fixtures/freefall-mock.mjs', import.meta.url))]), RDC_FREEFALL_ARCHIVE: '0' },
@@ -29,6 +34,8 @@ export async function runTests() {
       const value = JSON.parse(await fs.readFile(path.join(root, 'status.json'), 'utf8'));
       return value.state === 'online' && value;
     });
+    assert.deepEqual(status.recoveredRequests.map(({ id, state }) => ({ id, state })), [{ id: 'queued-test-001', state: 'not_started' }, { id: 'started-test-001', state: 'unknown_outcome' }]);
+    assert.equal(status.retention.protectedSessions, 1);
     const request = { id: 'echo-test-001', sessionId: status.sessionId, tool: 'freefall_echo', arguments: { text: 'ação' }, deadline: Date.now() + 10000 };
     const send = value => fs.appendFile(status.requestsPath, JSON.stringify(value) + '\n');
     const response = id => waitFor(async () => JSON.parse(await fs.readFile(path.join(status.responsesDir, id + '.json'), 'utf8')));
