@@ -9,7 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const home = os.homedir();
-const root = path.join(home, '.rdc', 'freefall-interactive');
+const root = process.env.RDC_FREEFALL_INTERACTIVE_DIR ? path.resolve(process.env.RDC_FREEFALL_INTERACTIVE_DIR) : path.join(home, '.rdc', 'freefall-interactive');
 const sessionsRoot = path.join(root, 'sessions');
 const statusPath = path.join(root, 'status.json');
 const managedCommand = path.join(home, '.rdc', 'freefall', '.venv', 'Scripts', 'freefall.exe');
