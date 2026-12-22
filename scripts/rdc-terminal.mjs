@@ -754,7 +754,7 @@ function stopFreefallInteractiveBridge() {
   drawChrome(true);
 }
 
-function startVoice() {
+function startVoice(once = false) {
   if (voiceChild && voiceChild.exitCode === null) {
     printVoiceStatus();
     return true;
@@ -784,6 +784,7 @@ function startVoice() {
     '--model', voiceModel,
     '--language', process.env.RDC_VOICE_LANGUAGE || 'pt',
   ];
+  if (once) args.push('--once');
   if (voiceDevice) args.push('--device', voiceDevice);
   if (process.env.RDC_VOICE_THRESHOLD) args.push('--threshold', process.env.RDC_VOICE_THRESHOLD);
 
@@ -912,6 +913,14 @@ function handleLocalChatCommand(text) {
   const action = (parts[1] || 'status').toLowerCase();
   const value = parts.slice(2).join(' ').trim();
 
+  if (action === 'talk') {
+    if (voiceChild) {
+      writeBody(color(ansi.yellow, ' voice: encerre a captura atual com /voice off'));
+      return true;
+    }
+    startVoice(true);
+    return true;
+  }
   if (action === 'on' || action === 'start') {
     startVoice();
     return true;
@@ -966,7 +975,7 @@ function handleLocalChatCommand(text) {
 
   writeBody(color(
     ansi.gray,
-    ' /voice on | off | status | devices | device <id/nome> | wake <palavra|off> | model <nome>'
+    ' /voice talk | on | off | status | devices | device <id/nome> | wake <palavra|off> | model <nome>'
   ));
   return true;
 }

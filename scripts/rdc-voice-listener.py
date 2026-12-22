@@ -192,6 +192,7 @@ def main() -> int:
     parser.add_argument("--min-speech-ms", type=int, default=350)
     parser.add_argument("--max-speech-ms", type=int, default=12000)
     parser.add_argument("--list-devices", action="store_true")
+    parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
 
     if args.list_devices:
@@ -306,7 +307,8 @@ def main() -> int:
         speech: list[bytes] = []
         silence_ms = 0.0
 
-        while running:
+        capture_deadline = time.monotonic() + 20 if args.once else float('inf')
+        while running and time.monotonic() < capture_deadline:
             try:
                 frame = audio_queue.get(timeout=0.25)
             except queue.Empty:
@@ -341,6 +343,8 @@ def main() -> int:
             if duration_ms < args.min_speech_ms:
                 continue
 
+            if args.once:
+                stream.stop()
             temp_path: Path | None = None
             try:
                 with tempfile.NamedTemporaryFile(
@@ -362,7 +366,7 @@ def main() -> int:
                     threshold=round(threshold, 1),
                 )
                 text = transcribe(model, temp_path, args.language)
-                command = extract_command(text, args.wake_word)
+                command = extract_command(text, "" if args.once else args.wake_word)
                 if command:
                     emit("command", text=command)
                     write_status(
@@ -413,7 +417,11 @@ def main() -> int:
                     except queue.Empty:
                         break
 
-        stream.stop()
+            if args.once:
+                break
+
+        if stream.active:
+            stream.stop()
         stream.close()
         write_status(status_file, "stopped", wakeWord=args.wake_word, model=args.model)
         emit("stopped")
