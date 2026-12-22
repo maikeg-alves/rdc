@@ -32,6 +32,12 @@ const voiceDir = path.join(home, '.rdc', 'voice');
 const voiceStatusFile = path.join(voiceDir, 'status.json');
 const voicePython = process.env.RDC_VOICE_PYTHON || path.join(voiceDir, '.venv', 'Scripts', 'python.exe');
 const voiceScript = path.join(root, 'scripts', 'rdc-voice-listener.py');
+const freefallInteractiveDir = path.join(home, '.rdc', 'freefall-interactive');
+const freefallInteractiveStatusFile = path.join(freefallInteractiveDir, 'status.json');
+const freefallInteractiveScript = path.join(root, 'scripts', 'rdc-freefall-interactive.mjs');
+const freefallManagedRuntime = path.join(home, '.rdc', 'freefall', '.venv', 'Scripts', 'freefall.exe');
+const freefallRuntime = process.env.RDC_FREEFALL_COMMAND || freefallManagedRuntime;
+const freefallInteractiveEnabled = process.platform === 'win32' && process.env.RDC_FREEFALL_INTERACTIVE !== '0';
 
 function windowsStatus() {
   if (process.env.RDC_WINDOWS_MCP_ENABLED !== '1') return 'OFF';
@@ -40,6 +46,21 @@ function windowsStatus() {
     if (Date.now() - new Date(value.updatedAt).getTime() > 60000) return 'STALE';
     return String(value.state || 'UNKNOWN').toUpperCase() + (value.toolsCount ? ' (' + value.toolsCount + ')' : '');
   } catch { return 'WAITING'; }
+}
+
+function freefallInteractiveStatus() {
+  if (!freefallInteractiveEnabled) return 'OFF';
+  try {
+    const value = JSON.parse(fs.readFileSync(freefallInteractiveStatusFile, 'utf8'));
+    const updatedAt = new Date(value.updatedAt).getTime();
+    if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > 5000) {
+      return freefallBridgeChild ? 'STARTING' : 'STALE';
+    }
+    const state = String(value.state || 'UNKNOWN').toUpperCase();
+    return state === 'ONLINE' && value.toolsCount ? `ONLINE (${value.toolsCount})` : state;
+  } catch {
+    return freefallBridgeChild ? 'STARTING' : 'WAITING';
+  }
 }
 const healthUrl = process.env.RDC_HEALTH_URL || 'http://127.0.0.1:8080/readyz';
 
@@ -169,6 +190,7 @@ let replyOffset = fs.existsSync(chatRepliesFile) ? fs.statSync(chatRepliesFile).
 let partialReplyLine = '';
 let assistantReplyQueue = [];
 let assistantTyping = false;
+let freefallBridgeChild = null;
 let voiceChild = null;
 let voiceState = 'off';
 let voiceStopping = false;
@@ -305,7 +327,7 @@ function drawChrome(force = false) {
     ? duration(Date.now() - sessionStats.currentSince)
     : '';
   const key = JSON.stringify([
-    tunnelState, mcpState, chromeState, windowsStatus(), healthDetail, debug,
+    tunnelState, mcpState, chromeState, windowsStatus(), freefallInteractiveStatus(), healthDetail, debug,
     voiceState, voiceWakeWord, voiceDevice, terminalCols(), terminalRows(), uptime, sessionStats
   ]);
   if (!force && key === headerKey) return;
@@ -349,6 +371,10 @@ function drawChrome(force = false) {
     color(ansi.dim, 'Voice') + ' ' + voiceBadge() + '   ' +
     color(ansi.dim, 'Chrome') + ' ' + chromeBadge + '   ' +
     color(ansi.dim, 'Windows MCP') + ' ' + color(ansi.cyan, windowsStatus()) + '   ' +
+    color(ansi.dim, 'FF') + ' ' + color(
+      freefallInteractiveStatus().startsWith('ONLINE') ? ansi.green : ansi.yellow,
+      freefallInteractiveStatus()
+    ) + '   ' +
     color(ansi.dim, 'Guard') + ' ' + color(ansi.green, '● SAFE') + '   ' +
     color(ansi.dim, 'Mode') + ' ' + modeBadge
   );
@@ -640,6 +666,74 @@ function handleVoiceEvent(event) {
   if (debug && event.type === 'ignored') {
     writeBody(color(ansi.gray, ' voice ignorou áudio sem wake word'));
   }
+}
+
+function startFreefallInteractiveBridge() {
+  if (!freefallInteractiveEnabled) return false;
+  if (freefallBridgeChild && freefallBridgeChild.exitCode === null) return true;
+  if (!fs.existsSync(freefallInteractiveScript)) {
+    if (debug) writeBody(color(ansi.yellow, ' freefall: script de bridge interativo ausente'));
+    return false;
+  }
+  if (!process.env.RDC_FREEFALL_COMMAND && !fs.existsSync(freefallManagedRuntime)) {
+    if (debug) writeBody(color(ansi.yellow, ' freefall: runtime não instalado'));
+    return false;
+  }
+
+  fs.mkdirSync(freefallInteractiveDir, { recursive: true });
+  const launched = spawn(process.execPath, [freefallInteractiveScript], {
+    cwd: root,
+    env: {
+      ...process.env,
+      RDC_FREEFALL_COMMAND: freefallRuntime,
+    },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  freefallBridgeChild = launched;
+
+  launched.stdout?.setEncoding('utf8');
+  launched.stdout?.on('data', chunk => {
+    if (debug && freefallBridgeChild === launched) {
+      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+        writeBody(color(ansi.gray, ' [freefall] ' + cleanAnsi(line)));
+      }
+    }
+  });
+  launched.stderr?.setEncoding('utf8');
+  launched.stderr?.on('data', chunk => {
+    if (debug && freefallBridgeChild === launched) {
+      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+        writeBody(color(ansi.gray, ' [freefall] ' + cleanAnsi(line)));
+      }
+    }
+  });
+
+  launched.on('error', error => {
+    if (freefallBridgeChild !== launched) return;
+    freefallBridgeChild = null;
+    writeBody(color(ansi.red, ' freefall bridge: ' + String(error)));
+    drawChrome(true);
+  });
+
+  launched.on('exit', code => {
+    if (freefallBridgeChild !== launched) return;
+    freefallBridgeChild = null;
+    if (!shuttingDown && code !== 0) {
+      writeBody(color(ansi.yellow, ` freefall bridge encerrou (exit ${code ?? '?'})`));
+    }
+    drawChrome(true);
+  });
+
+  drawChrome(true);
+  return true;
+}
+
+function stopFreefallInteractiveBridge() {
+  const active = freefallBridgeChild;
+  freefallBridgeChild = null;
+  if (active?.pid) killProcessTree(active.pid);
+  drawChrome(true);
 }
 
 function startVoice() {
@@ -1363,6 +1457,7 @@ function cleanup(code = 0) {
   shuttingDown = true;
 
   if (voiceChild) stopVoice();
+  if (freefallBridgeChild) stopFreefallInteractiveBridge();
   if (child?.pid) killProcessTree(child.pid);
 
   try {
@@ -1519,6 +1614,7 @@ if (demo) {
     });
   }
 
+  startFreefallInteractiveBridge();
   if (voiceRequested) startVoice();
 
   checkHealth();

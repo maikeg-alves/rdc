@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const home = os.homedir();
+const root = path.join(home, '.rdc', 'freefall-interactive');
+const sessionsRoot = path.join(root, 'sessions');
+const statusPath = path.join(root, 'status.json');
+const managedCommand = path.join(home, '.rdc', 'freefall', '.venv', 'Scripts', 'freefall.exe');
+const command = process.env.RDC_FREEFALL_COMMAND?.trim() || managedCommand;
+const args = (() => {
+  if (!process.env.RDC_FREEFALL_ARGS) return ['mcp'];
+  try {
+    const parsed = JSON.parse(process.env.RDC_FREEFALL_ARGS);
+    return Array.isArray(parsed) && parsed.every(value => typeof value === 'string') ? parsed : ['mcp'];
+  } catch {
+    return ['mcp'];
+  }
+})();
+
+const sessionId = Date.now().toString(36) + '-' + randomUUID().slice(0, 8);
+const sessionDir = path.join(sessionsRoot, sessionId);
+const requestsPath = path.join(sessionDir, 'requests.jsonl');
+const responsesDir = path.join(sessionDir, 'responses');
+const toolsPath = path.join(sessionDir, 'tools.json');
+
+let running = true;
+let requestOffset = 0;
+let requestPartial = '';
+let client;
+let transport;
+let tools = [];
+let lastError = null;
+
+function writeStatus(state, extra = {}) {
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(statusPath, JSON.stringify({
+    state,
+    sessionId,
+    bridgePid: process.pid,
+    freefallPid: transport?.pid ?? null,
+    command,
+    toolsCount: tools.length,
+    toolsPath,
+    requestsPath,
+    responsesDir,
+    lastError,
+    updatedAt: new Date().toISOString(),
+    ...extra,
+  }, null, 2));
+}
+
+function safeResponsePath(id) {
+  if (!/^[a-zA-Z0-9_-]{8,128}$/.test(id)) {
+    throw new Error('Invalid Freefall RPC request id.');
+  }
+  return path.join(responsesDir, id + '.json');
+}
+
+function writeResponse(id, payload) {
+  const target = safeResponsePath(id);
+  const temp = target + '.tmp-' + process.pid;
+  fs.writeFileSync(temp, JSON.stringify(payload));
+  try {
+    fs.renameSync(temp, target);
+  } catch {
+    fs.writeFileSync(target, JSON.stringify(payload));
+    try { fs.unlinkSync(temp); } catch {}
+  }
+}
+
+async function handleRequest(request) {
+  const id = typeof request?.id === 'string' ? request.id : '';
+  if (!id) return;
+  try {
+    if (request.sessionId !== sessionId) {
+      throw new Error('Freefall RPC session changed.');
+    }
+    const tool = typeof request.tool === 'string' ? request.tool : '';
+    if (!tool) throw new Error('Missing Freefall tool name.');
+    const argumentsValue = request.arguments && typeof request.arguments === 'object' && !Array.isArray(request.arguments)
+      ? request.arguments
+      : {};
+    const result = await client.callTool({ name: tool, arguments: argumentsValue });
+    writeResponse(id, {
+      ok: true,
+      id,
+      sessionId,
+      result,
+      completedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lastError = message;
+    writeResponse(id, {
+      ok: false,
+      id,
+      sessionId,
+      error: message,
+      completedAt: new Date().toISOString(),
+    });
+  } finally {
+    writeStatus('online');
+  }
+}
+
+async function pollRequests() {
+  let stat;
+  try {
+    stat = fs.statSync(requestsPath);
+  } catch {
+    return;
+  }
+  if (stat.size <= requestOffset) return;
+
+  const length = stat.size - requestOffset;
+  const fd = fs.openSync(requestsPath, 'r');
+  try {
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, requestOffset);
+    requestOffset = stat.size;
+    requestPartial += buffer.toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  const lines = requestPartial.split(/\r?\n/);
+  requestPartial = lines.pop() || '';
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      await handleRequest(JSON.parse(line));
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      writeStatus('online');
+    }
+  }
+}
+
+async function shutdown(code = 0) {
+  if (!running) return;
+  running = false;
+  try {
+    await client?.close();
+  } catch {}
+  writeStatus('offline');
+  process.exit(code);
+}
+
+process.on('SIGINT', () => void shutdown(0));
+process.on('SIGTERM', () => void shutdown(0));
+
+async function main() {
+  if (!fs.existsSync(command)) {
+    throw new Error('Freefall runtime not found: ' + command);
+  }
+
+  fs.mkdirSync(responsesDir, { recursive: true });
+  fs.writeFileSync(requestsPath, '');
+  writeStatus('starting');
+
+  client = new Client({ name: 'rdc-freefall-interactive', version: '1.0.0' }, { capabilities: {} });
+  transport = new StdioClientTransport({
+    command,
+    args,
+    env: { ...process.env },
+    stderr: 'pipe',
+  });
+
+  transport.onclose = () => {
+    if (running) {
+      lastError = 'Freefall MCP transport closed.';
+      writeStatus('error');
+      running = false;
+    }
+  };
+  transport.onerror = error => {
+    lastError = String(error);
+    writeStatus('error');
+  };
+
+  await client.connect(transport);
+  const listed = await client.listTools();
+  tools = listed.tools;
+  fs.writeFileSync(toolsPath, JSON.stringify(tools, null, 2));
+  writeStatus('online');
+
+  const heartbeat = setInterval(() => {
+    if (running) writeStatus('online');
+  }, 1000);
+  heartbeat.unref?.();
+
+  while (running) {
+    await pollRequests();
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+}
+
+main().catch(error => {
+  lastError = error instanceof Error ? error.message : String(error);
+  try { writeStatus('error'); } catch {}
+  process.stderr.write('[rdc-freefall-interactive] ' + lastError + '\n');
+  process.exit(2);
+});
