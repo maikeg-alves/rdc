@@ -290,6 +290,9 @@ function stateBadge(state, kind = 'tunnel') {
 }
 
 function voiceBadge() {
+  if (voiceState === 'ptt_ready') return color(ansi.cyan, '● PTT');
+  if (voiceState === 'recording') return color(ansi.red, '● REC');
+  if (voiceState === 'transcribing') return color(ansi.yellow, '● STT');
   if (voiceState === 'listening') return color(ansi.green, '● LISTEN');
   if (voiceState === 'starting' || voiceState === 'loading') return color(ansi.yellow, '● START');
   if (voiceState === 'setup') return color(ansi.yellow, '● SETUP');
@@ -634,11 +637,17 @@ function handleVoiceEvent(event) {
     return;
   }
 
+  if (event.ptt && ['ptt_ready', 'recording', 'transcribing'].includes(event.type)) {
+    voiceState = event.type;
+    voiceDetail = `${event.key}: ${event.type === 'recording' ? 'capturando' : event.type === 'transcribing' ? 'transcrevendo' : 'microfone fechado'}`;
+    drawChrome(true);
+    return;
+  }
   if (event.type === 'ready') {
     voiceState = 'listening';
     voiceDetail = `${event.deviceName || 'microfone'} @ ${event.sampleRate || '?'}Hz`;
     drawChrome(true);
-    writeBody(color(ansi.green, event.once ? ' voice pronta · fale agora' : ` voice pronta · diga "${voiceWakeWord} ..." `));
+    writeBody(color(ansi.green, event.ptt ? ` voice PTT pronta · segure ${event.wakeWord} para falar` : event.once ? ' voice pronta · fale agora' : ` voice pronta · diga "${voiceWakeWord} ..." `));
     return;
   }
 
@@ -832,7 +841,7 @@ function startVoice(once = false, ptt = false) {
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
-        handleVoiceEvent({ ...JSON.parse(line), once });
+        handleVoiceEvent({ ...JSON.parse(line), once, ptt });
       } catch {
         if (debug) writeBody(color(ansi.gray, ' [voice] ' + cleanAnsi(line)));
       }

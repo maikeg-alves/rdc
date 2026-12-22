@@ -250,10 +250,14 @@ def main() -> int:
             import ctypes
             if sys.platform != 'win32':
                 raise RuntimeError('Push-to-talk requires Windows')
-            key_down = lambda: bool(ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8000)
-            emit('ready', wakeWord='F8', model=args.model, deviceName=device_name)
+            key = os.environ.get('RDC_VOICE_PTT_KEY', 'F8').upper()
+            if not re.fullmatch(r'F(?:[1-9]|1[0-2])', key):
+                raise ValueError('RDC_VOICE_PTT_KEY must be F1 through F12')
+            key_down = lambda: bool(ctypes.windll.user32.GetAsyncKeyState(0x70 + int(key[1:]) - 1) & 0x8000)
+            emit('ready', wakeWord=key, model=args.model, deviceName=device_name)
             while running:
-                write_status(status_file, 'ptt_ready', key='F8')
+                write_status(status_file, 'ptt_ready', key=key)
+                emit('ptt_ready', key=key)
                 while running and key_down():
                     time.sleep(0.025)
                 while running and not key_down():
@@ -264,7 +268,8 @@ def main() -> int:
                 while not audio_queue.empty():
                     audio_queue.get_nowait()
                 deadline = time.monotonic() + args.max_speech_ms / 1000
-                write_status(status_file, 'recording', key='F8')
+                write_status(status_file, 'recording', key=key)
+                emit('recording', key=key)
                 with sd.RawInputStream(device=index, samplerate=sample_rate, channels=channels, dtype='int16', blocksize=blocksize, callback=callback):
                     while running and key_down() and time.monotonic() < deadline:
                         try:
@@ -273,7 +278,8 @@ def main() -> int:
                             pass
                 if not running or len(frames) * frame_ms < args.min_speech_ms:
                     continue
-                write_status(status_file, 'transcribing', key='F8')
+                write_status(status_file, 'transcribing', key=key)
+                emit('transcribing', key=key)
                 with tempfile.TemporaryDirectory(prefix='rdc-ptt-') as directory:
                     audio_path = Path(directory) / 'capture.wav'
                     write_wav(audio_path, frames, sample_rate, channels)
