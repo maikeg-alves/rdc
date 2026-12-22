@@ -120,6 +120,7 @@ async function handleRequest(request) {
 
 // Keep polling while a mutation is running so stop can reach Freefall.
 const pendingRequests = [];
+const acceptedRequests = new Set();
 let drainingRequests = false;
 let stoppingRequests = false;
 
@@ -171,6 +172,9 @@ async function pollRequests() {
     try {
       const request = JSON.parse(line);
       if (!request || !/^[a-zA-Z0-9_-]{8,128}$/.test(request.id ?? '')) continue;
+      if (request.sessionId !== sessionId) continue;
+      if (acceptedRequests.has(request.id) || fs.existsSync(safeResponsePath(request.id))) continue;
+      acceptedRequests.add(request.id);
       const deadline = request.deadline ?? (Date.parse(request.createdAt) + 30_000);
       if (request.tool === 'freefall_stop' && request.sessionId === sessionId && Number.isFinite(deadline) && deadline > Date.now()) {
         if (stoppingRequests) {
