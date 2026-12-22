@@ -129,7 +129,7 @@ async function handleRequest(request) {
       : {};
     journal(id, 'started', tool);
     startedAt = performance.now();
-    const result = await client.callTool({ name: tool, arguments: argumentsValue });
+    const result = await client.callTool({ name: tool, arguments: argumentsValue }, undefined, { timeout: Math.max(1, deadline - Date.now()) });
     failed = result?.isError === true;
     writeResponse(id, {
       ok: true,
@@ -147,6 +147,7 @@ async function handleRequest(request) {
       id,
       sessionId,
       error: message,
+      outcomeUnknown: startedAt !== null,
       completedAt: new Date().toISOString(),
     });
   } finally {
@@ -277,20 +278,19 @@ async function main() {
     stderr: 'pipe',
   });
 
-  transport.onclose = () => {
-    if (running) {
-      lastError = 'Freefall MCP transport closed.';
-      writeStatus('error');
-      running = false;
-    }
+  client.onclose = () => {
+    if (!running) return;
+    running = false;
+    lastError = 'Freefall MCP transport closed; interrupted actions will not be replayed.';
+    try { writeStatus('error'); } finally { process.exit(2); }
   };
-  transport.onerror = error => {
+  client.onerror = error => {
     lastError = String(error);
-    writeStatus('error');
+    if (running) writeStatus('error');
   };
 
-  await client.connect(transport);
-  const listed = await client.listTools();
+  await client.connect(transport, { timeout: 15000 });
+  const listed = await client.listTools(undefined, { timeout: 15000 });
   tools = listed.tools;
   fs.writeFileSync(toolsPath, JSON.stringify(tools, null, 2));
   writeStatus('online');
