@@ -101,18 +101,23 @@ async function connectChromeClient(): Promise<Client> {
             maxBufferSize: 50 * 1024 * 1024,
         });
 
-        nextTransport.onerror = () => {
-            client = undefined;
-            transport = undefined;
-            cachedTools = [];
+        const invalidate = () => {
+            // A stale transport must not invalidate a newer connection.
+            if (transport === nextTransport) {
+                client = undefined;
+                transport = undefined;
+                cachedTools = [];
+            }
         };
-        nextTransport.onclose = () => {
-            client = undefined;
-            transport = undefined;
-            cachedTools = [];
-        };
+        nextTransport.onerror = invalidate;
+        nextTransport.onclose = invalidate;
 
-        await nextClient.connect(nextTransport);
+        try {
+            await nextClient.connect(nextTransport);
+        } catch (error) {
+            await nextTransport.close().catch(() => {});
+            throw error;
+        }
 
         client = nextClient;
         transport = nextTransport;
@@ -202,6 +207,7 @@ export async function callChromeTool(
         };
     }
 
+    try {
     let exposed = cachedTools.find(tool => tool.name === name);
     if (!exposed) {
         await listChromeTools();
@@ -275,7 +281,6 @@ export async function callChromeTool(
         delete forwardedArgs.pageUrl;
     }
 
-    try {
         return await chrome.callTool({
             name: childName,
             arguments: forwardedArgs,

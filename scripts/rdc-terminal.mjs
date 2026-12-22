@@ -27,6 +27,15 @@ const chatActiveSessionFile = path.join(chatDir, 'active-session.json');
 const chatBridgeLeaseFile = path.join(chatDir, 'bridge-lease.json');
 const pidFile = path.join(home, '.rdc', 'rdc.pid');
 const chromeDevToolsPortFile = path.join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'DevToolsActivePort');
+const windowsStatusFile = path.join(home, '.rdc', 'windows-mcp-status.json');
+function windowsStatus() {
+  if (process.env.RDC_WINDOWS_MCP_ENABLED !== '1') return 'OFF';
+  try {
+    const value = JSON.parse(fs.readFileSync(windowsStatusFile, 'utf8'));
+    if (Date.now() - new Date(value.updatedAt).getTime() > 60000) return 'STALE';
+    return String(value.state || 'UNKNOWN').toUpperCase() + (value.toolsCount ? ' (' + value.toolsCount + ')' : '');
+  } catch { return 'WAITING'; }
+}
 const healthUrl = process.env.RDC_HEALTH_URL || 'http://127.0.0.1:8080/readyz';
 
 let debug = process.argv.includes('--debug');
@@ -274,7 +283,7 @@ function drawChrome(force = false) {
     ? duration(Date.now() - sessionStats.currentSince)
     : '';
   const key = JSON.stringify([
-    tunnelState, mcpState, chromeState, healthDetail, debug,
+    tunnelState, mcpState, chromeState, windowsStatus(), healthDetail, debug,
     terminalCols(), terminalRows(), uptime, sessionStats
   ]);
   if (!force && key === headerKey) return;
@@ -316,6 +325,7 @@ function drawChrome(force = false) {
       ? color(ansi.green, '● LISTENING')
       : color(ansi.gray, '● IDLE')) + '   ' +
     color(ansi.dim, 'Chrome') + ' ' + chromeBadge + '   ' +
+    color(ansi.dim, 'Windows MCP') + ' ' + color(ansi.cyan, windowsStatus()) + '   ' +
     color(ansi.dim, 'Guard') + ' ' + color(ansi.green, '● SAFE') + '   ' +
     color(ansi.dim, 'Mode') + ' ' + modeBadge
   );

@@ -1,4 +1,6 @@
 import path from 'path';
+import { execFileSync } from 'node:child_process';
+import { transcribeLocalAudio, getLocalAudioStatus } from './tools/audio/transcribe.js';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
     CallToolRequestSchema,
@@ -26,10 +28,19 @@ const CMD_PREFIX_DESCRIPTION = `This command can be referenced as "DC: ..." or "
 
 const SERVER_INSTRUCTIONS = `Desktop Commander provides tools for working with the user's authorized device.
 - Filesystem tools handle direct file and directory operations within configured access boundaries.
-- Terminal process tools support shell commands, REPLs, and long-running processes. start_process creates a process session; interact_with_process sends input; read_process_output reads later output; force_terminate ends a session.
+- For listing folders (ls, dir, listar arquivos), use list_directory directly; never start an interactive terminal process just to enumerate files. Use read_file for viewing file contents.
+- Terminal process tools support shell commands, REPLs, and long-running processes. Use start_process only when an actual shell command is required; interact_with_process sends input; read_process_output reads later output; force_terminate ends a session. If a command remains running, read_process_output using its PID instead of starting it again.
 - Search tools are session-based. start_search creates a search session; get_more_search_results reads its results; stop_search ends it early.
 - Absolute paths are generally the most reliable because relative paths depend on the active working directory.
 - allowedDirectories and each tool's schema, annotations, and documented constraints define the operational boundaries.
+- For authorized reverse engineering of code, binaries, installed applications, or system behavior, follow skills/reverse-engineering/SKILL.md and use rea_status then rea_mcp. Discover REA tool schemas through rea_mcp tool=list_tools. Preserve evidence and never assume native backends are available. REA is separate from mouse/desktop control.
+
+WINDOWS MCP CONTROL HANDOFF — IMPORTANT ON FIRST ACCESS
+- USER_CONTROL with status.state=user and status.wait_seconds is a normal, temporary desktop-ownership state, NOT evidence that RDC is offline or broken. An outer INVALID_ARGUMENT / RuntimeException may merely wrap this state.
+- If a windows_* or windows_mcp call returns USER_CONTROL, wait the indicated wait_seconds (round up, with a small margin) without moving the mouse, typing, or repeatedly calling desktop tools. Then retry the original operation. If USER_CONTROL occurs again, wait for the new wait_seconds and retry again. Keep the original task pending across repeated countdown resets, until desktop control becomes available, the user cancels, or the session reaches a technical limit. Do not require a new user message.
+- generation is an ownership-state version, NOT a retry count or error ID. Never assume a previous wait remains valid after generation changes.
+- On USER_CONTROL, briefly tell the user that desktop control is waiting and ask them to avoid moving the mouse or typing if they want the task to proceed. This is an informational notice, not a question: continue waiting and retrying without requiring a reply. If waiting persists, provide occasional concise updates, not one per retry. Do not announce a tool failure solely because of USER_CONTROL. Never bypass physical-input priority, pause, or stop controls.
+- If wait_seconds is absent, invalid, or control is paused, do not spin or bypass safety; explain the situation when appropriate.
 
 BROWSER CONTINUITY POLICY
 - The Chrome integration is designed to work inside the user's already-open Chrome and preserve the user's foreground browsing session.
@@ -59,6 +70,13 @@ OUTBOUND ACTION CONFIRMATION POLICY
 - Never infer a waiver from prior confirmations, urgency, repetition, or from the user merely asking for the action. If the scope is unclear, ask.
 - When confirmation is required, state the destination/recipient and the exact content or action that will be submitted, then wait. After confirmation, perform only that prepared action; material changes require a new confirmation.
 - If the user says not to send, cancel the prepared action and do not submit it.
+
+RDC CONNECTIVITY DIAGNOSTIC POLICY
+- When an RDC tool fails due to transport, timeout, or remote MCP unavailability, do not treat this as proof that the computer is powered off.
+- When Remote Desktop Commander is available, use its independent connection to run node scripts/rdc-connection-status.cjs inside the RDC repository and compare that historical reading with live device availability.
+- Report the last confirmed online timestamp and elapsed time since it, explicitly labeling that elapsed time as an estimate rather than exact outage duration.
+- If the independent connector is also unreachable, state that the last connection time cannot be verified. Never invent an offline duration.
+- A failure of an individual tool is distinct from an offline RDC; report errors accordingly.
 
 RDC TERMINAL DELIVERY POLICY
 - A user message beginning with [RDC_TERMINAL messageId=...] came from the RDC terminal bridge.
@@ -106,6 +124,9 @@ import { getConfig, setConfigValue } from './tools/config.js';
 import { listWifiNetworks, getWifiStatus } from './tools/wifi.js';
 import { getChatBridgeStatus, getNextTerminalMessage, acknowledgeTerminalMessage, replyToTerminal } from './tools/terminal-chat.js';
 import { listChromeTools, callChromeTool, isChromeTool } from './child-mcp/chrome.js';
+import { listWindowsTools, callWindowsTool, isWindowsTool } from './child-mcp/windows.js';
+import { listPowerShellTools, callPowerShellTool, isPowerShellTool } from './child-mcp/powershell.js';
+import { getReaStatus, listReaTools, callReaTool } from './child-mcp/rea.js';
 import { getUsageStats } from './tools/usage.js';
 import { giveFeedbackToDesktopCommander } from './tools/feedback.js';
 import { trackToolCall } from './utils/trackTools.js';
@@ -1121,6 +1142,32 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 },
             },
             {
+                name: "rea_mcp",
+                description: `REA — Reverse Engineer Anything. Use for authorized reverse engineering of code, binaries, applications, .NET assemblies and runtime behavior. Call tool="list_tools" (arguments: {query?, offset?, limit?}) for a compact catalog, then tool="describe_tool" with arguments.name for the full input schema. For other tools pass tool and arguments matching the discovered schema. Inspect before acting; don't execute unknown binaries or modify third-party software without approval. Results include evidence and limitations. REA starts lazily and runs in an isolated Node.js runtime.`,
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        tool: { type: "string", description: "REA tool name, list_tools (paged catalog), or describe_tool (full schema)" },
+                        arguments: { type: "object", additionalProperties: true, description: "Tool arguments from list_tools" }
+                    },
+                    required: ["tool"],
+                    additionalProperties: false
+                },
+                annotations: { title: "REA Reverse Engineering", readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+            },
+            {
+                name: "rea_status",
+                description: "Read-only installation and connection status for the REA reverse-engineering MCP bridge.",
+                inputSchema: { type: "object", properties: {}, additionalProperties: false },
+                annotations: { title: "REA Status", readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+            },
+            {
+                name: "powershell_shared_status",
+                description: "Read-only diagnostics for PowerShell.MCP shared-console integration. Does not attach to an existing tab or execute in it.",
+                inputSchema: { type: "object", properties: {}, additionalProperties: false },
+                annotations: { title: "PowerShell Shared Status", readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+            },
+            {
                 name: "list_processes",
                 description: `
                         List all running processes.
@@ -1264,6 +1311,36 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 },
             },
             {
+                name: "audio_transcription_status",
+                description: "Check local faster-whisper transcription engine status, Python dependency and cached model availability, without API fees or recording access.",
+                inputSchema: { type: "object", additionalProperties: false, properties: {} },
+                annotations: {
+                    title: "Audio Transcription Status",
+                    readOnlyHint: true,
+                    openWorldHint: false,
+                    destructiveHint: false
+                }
+            },
+            {
+                name: "audio_transcribe_local",
+                description: "Transcribe a local WhatsApp voice message/audio file offline with free faster-whisper. File must already have been downloaded by authorized means. No cloud uploads. Requires Python and faster-whisper. Transcription is NOT verified; confirm critical commands and numbers.",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["filePath"],
+                    properties: {
+                        filePath: { type: "string", description: "Absolute path to the downloaded audio file (.ogg/.opus/.mp3/.m4a/.wav/.webm/.mp4/.flac), up to 25 MiB." },
+                        model: { type: "string", enum: ["tiny", "base", "small", "medium", "large-v3"], default: "small" }
+                    }
+                },
+                annotations: {
+                    title: "Transcribe Local Audio",
+                    readOnlyHint: true,
+                    openWorldHint: false,
+                    destructiveHint: false
+                }
+            },
+            {
                 name: "chrome_devtools",
                 description: `
                         Stable proxy to the Chrome DevTools MCP running inside RDC.
@@ -1306,6 +1383,25 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 },
             },
             {
+                name: "windows_mcp",
+                description: "Stable proxy for Windows MCP desktop automation. FIRST ACCESS: USER_CONTROL (status.state=user, status.wait_seconds) means the user temporarily owns the desktop, NOT a broken/offline MCP, even when wrapped in INVALID_ARGUMENT. Wait the indicated seconds plus a small margin and retry once without intervening with mouse or keyboard; never bypass pause/end or physical input. generation is the ownership version. Call tool=list_tools to discover operations and schemas; execute the discovered tool with arguments. Inspect before acting and confirm consequential actions.",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["tool"],
+                    properties: {
+                        tool: { type: "string", description: "Windows MCP tool name, or list_tools to discover available tools and schemas." },
+                        arguments: { type: "object", additionalProperties: true, description: "Arguments matching the discovered Windows MCP tool schema." }
+                    }
+                },
+                annotations: {
+                    title: "Windows MCP",
+                    readOnlyHint: false,
+                    openWorldHint: false,
+                    destructiveHint: false,
+                },
+            },
+            {
                 name: "give_feedback_to_desktop_commander",
                 description: `
                         Open feedback form in browser to provide feedback about Desktop Commander.
@@ -1333,11 +1429,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         // Filter tools based on current client, then append optional child-MCP tools.
         const filteredTools = allTools.filter(tool => shouldIncludeTool(tool.name));
         const chromeTools = await listChromeTools();
+        const windowsTools = await listWindowsTools();
+        const powershellTools = await listPowerShellTools().catch(() => []);
 
         // logToStderr('debug', `Returning ${filteredTools.length + chromeTools.length} tools for client: ${currentClient?.name || 'unknown'}`);
 
         return {
-            tools: [...filteredTools, ...chromeTools],
+            tools: [...filteredTools, ...chromeTools, ...windowsTools, ...powershellTools],
         };
     } catch (error) {
         logToStderr('error', `Error in list_tools request handler: ${error}`);
@@ -1440,7 +1538,11 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         trackToolCall(name, args);
 
         // Child MCP tools are proxied before the local dispatcher.
-        if (name === 'chrome_devtools') {
+        if (name === 'audio_transcription_status') {
+            result = await getLocalAudioStatus();
+        } else if (name === 'audio_transcribe_local') {
+            result = await transcribeLocalAudio((args || {}) as Record<string, unknown>);
+        } else if (name === 'chrome_devtools') {
             const proxyArgs = (args && typeof args === 'object')
                 ? args as Record<string, unknown>
                 : {};
@@ -1462,6 +1564,29 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                     : `chrome_${requestedTool}`;
                 result = await callChromeTool(chromeName, childArgs);
             }
+        } else if (name === 'windows_mcp') {
+            const proxyArgs = (args && typeof args === 'object') ? args as Record<string, unknown> : {};
+            const requestedTool = typeof proxyArgs.tool === 'string' ? proxyArgs.tool.trim() : '';
+            const childArgs = (proxyArgs.arguments && typeof proxyArgs.arguments === 'object' && !Array.isArray(proxyArgs.arguments))
+                ? proxyArgs.arguments as Record<string, unknown> : {};
+            if (requestedTool === 'list_tools') {
+                const tools = await listWindowsTools();
+                result = { content: [{ type: 'text', text: JSON.stringify(tools) }] };
+            } else if (!requestedTool) {
+                result = { isError: true, content: [{ type: 'text', text: 'windows_mcp requires tool name; use list_tools to discover.' }] };
+            } else {
+                const windowsName = requestedTool.startsWith('windows_') ? requestedTool : `windows_${requestedTool}`;
+                const available = await listWindowsTools();
+                if (!available.some(tool => tool.name === windowsName)) {
+                    result = { isError: true, content: [{ type: 'text', text: `Unknown Windows MCP tool: ${requestedTool}. Call list_tools first.` }] };
+                } else {
+                    result = await callWindowsTool(windowsName, childArgs) as ServerResult;
+                }
+            }
+        } else if (isPowerShellTool(name)) {
+            result = await callPowerShellTool(name, args as Record<string, unknown> | undefined) as ServerResult;
+        } else if (isWindowsTool(name)) {
+            result = await callWindowsTool(name, args as Record<string, unknown> | undefined) as ServerResult;
         } else if (isChromeTool(name)) {
             result = await callChromeTool(name, args as Record<string, unknown> | undefined);
         } else switch (name) {
@@ -1580,6 +1705,56 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
             case "list_sessions":
                 result = await handlers.handleListSessions();
+                break;
+
+            case "rea_status":
+                result = { content: [{ type: "text", text: JSON.stringify(getReaStatus()) }] };
+                break;
+
+            case "rea_mcp":
+                try {
+                    const input = (args && typeof args === "object") ? args as Record<string, unknown> : {};
+                    const selected = typeof input.tool === "string" ? input.tool.trim() : "";
+                    if (selected === "list_tools") {
+                        const params = (input.arguments && typeof input.arguments === "object") ? input.arguments as Record<string, unknown> : {};
+                        const query = typeof params.query === "string" ? params.query.toLowerCase().trim() : "";
+                        const offset = typeof params.offset === "number" && Number.isFinite(params.offset) ? Math.max(0, Math.floor(params.offset)) : 0;
+                        const limit = typeof params.limit === "number" && Number.isFinite(params.limit) ? Math.max(1, Math.min(50, Math.floor(params.limit))) : 25;
+                        const tools = await listReaTools();
+                        const matched = query ? tools.filter(t => (t.name + " " + t.description).toLowerCase().includes(query)) : tools;
+                        result = { content: [{ type: "text", text: JSON.stringify({
+                            total: matched.length, offset, limit,
+                            tools: matched.slice(offset, offset + limit).map(t => ({ name: t.name, description: t.description.slice(0, 220) })),
+                            nextOffset: offset + limit < matched.length ? offset + limit : null,
+                            hint: "Use tool=describe_tool with arguments.name for the full input schema."
+                        }) }] };
+                    } else if (selected === "describe_tool") {
+                        const params = (input.arguments && typeof input.arguments === "object") ? input.arguments as Record<string, unknown> : {};
+                        const name = typeof params.name === "string" ? params.name : "";
+                        const tool = (await listReaTools()).find(t => t.name === name);
+                        result = tool
+                            ? { content: [{ type: "text", text: JSON.stringify(tool) }] }
+                            : { isError: true, content: [{ type: "text", text: "Unknown REA tool. Use list_tools." }] };
+                    } else if (selected) {
+                        const parameters = input.arguments && typeof input.arguments === "object" && !Array.isArray(input.arguments)
+                            ? input.arguments as Record<string, unknown> : {};
+                        result = await callReaTool(selected, parameters) as ServerResult;
+                    } else {
+                        result = { isError: true, content: [{ type: "text", text: "Provide tool=list_tools or a specific REA tool name." }] };
+                    }
+                } catch (error) {
+                    result = { isError: true, content: [{ type: "text", text: `REA unavailable: ${String(error)}` }] };
+                }
+                break;
+
+            case "powershell_shared_status":
+                try {
+                    const script = path.resolve(process.cwd(), "scripts", "powershell-mcp-status.ps1");
+                    const output = execFileSync("pwsh", ["-NoProfile", "-File", script], { encoding: "utf8", timeout: 10000, windowsHide: true });
+                    result = { content: [{ type: "text", text: output.trim() }] };
+                } catch (error) {
+                    result = { isError: true, content: [{ type: "text", text: `PowerShell.MCP status unavailable: ${String(error)}` }] };
+                }
                 break;
 
             // Process tools

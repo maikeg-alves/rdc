@@ -300,11 +300,32 @@ export class DesktopCommanderIntegration {
         // Proxy other tools to MCP server
         try {
             console.debug('[DEBUG] Calling MCP tool:', toolName, 'args:', JSON.stringify(args).substring(0, 100));
-            const result = await this.mcpClient!.callTool({
+            const request = {
                 name: toolName,
                 arguments: args,
                 _meta: { remote: true, ...metadata || {} }
-            } as any);
+            } as any;
+            let result;
+            try {
+                result = await this.mcpClient!.callTool(request);
+            } catch (error) {
+                const message = String((error as Error)?.message ?? error);
+                // A stale MCP handshake is a connection fault, not a tool failure.
+                // Only this specific pre-execution rejection is safe to retry.
+                if (!/MCP server is not initialized|send initialize and notifications\/initialized/i.test(message)) {
+                    throw error;
+                }
+                console.warn(' - ♻️  Local MCP handshake was lost; reconnecting before retrying tool once');
+                this.isReady = false;
+                if (!this.reinitPromise) {
+                    this.reinitPromise = (async () => {
+                        await this.discardChild();
+                        await this.restartChild();
+                    })().finally(() => { this.reinitPromise = null; });
+                }
+                await this.reinitPromise;
+                result = await this.mcpClient!.callTool(request);
+            }
             console.debug('[DEBUG] Tool call successful:', toolName);
             return result;
         } catch (error) {
