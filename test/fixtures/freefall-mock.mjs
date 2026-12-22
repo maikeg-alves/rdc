@@ -7,7 +7,9 @@ let calls = 0;
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [{ name: 'freefall_echo', description: 'Test only', inputSchema: { type: 'object' } }]
 }));
-server.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({
-  content: [{ type: 'text', text: JSON.stringify({ calls: ++calls, arguments: params.arguments }) }]
-}));
+server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  const count = ++calls;
+  if (params.arguments?.delayMs) await new Promise(resolve => setTimeout(resolve, params.arguments.delayMs));
+  return { content: [{ type: 'text', text: JSON.stringify({ calls: count, arguments: params.arguments }) }] };
+});
 await server.connect(new StdioServerTransport());

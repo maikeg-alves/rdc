@@ -49,7 +49,20 @@ export async function runTests() {
     await send({ ...request, id: 'echo-test-002' });
     const second = await response('echo-test-002');
     assert.equal(JSON.parse(second.result.content[0].text).calls, 2);
-    console.log('Freefall isolated bridge: echo, UTF-8, deduplication and expiration passed');
+    const slow = { ...request, id: 'slow-test-001', arguments: { delayMs: 1500 }, deadline: Date.now() + 10000 };
+    await send(slow);
+    await waitFor(async () => (await fs.readFile(path.join(path.dirname(status.requestsPath), 'journal.jsonl'), 'utf8')).includes('"id":"slow-test-001","state":"started"'));
+    await fs.appendFile(status.requestsPath, [ { ...request, id: 'cancel-test-001', deadline: Date.now() + 10000 }, { ...request, id: 'stop-test-001', tool: 'freefall_stop', deadline: Date.now() + 10000 } ].map(value => JSON.stringify(value)).join('\n') + '\n');
+    const cancelled = await response('cancel-test-001');
+    assert.equal(cancelled.ok, false);
+    assert.match(cancelled.error, /Cancelled before execution/);
+    assert.equal((await response('stop-test-001')).ok, true);
+    assert.equal((await response(slow.id)).ok, true);
+    await send({ ...request, id: 'timeout-test-001', arguments: { delayMs: 2000 }, deadline: Date.now() + 700 });
+    const timedOut = await response('timeout-test-001');
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.outcomeUnknown, true);
+    console.log('Freefall isolated bridge: recovery, echo, UTF-8, deduplication, expiration, stop and timeout passed');
   } finally {
     if (bridge.exitCode === null) bridge.kill();
     await exited;
