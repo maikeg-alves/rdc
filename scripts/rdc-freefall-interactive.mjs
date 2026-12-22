@@ -198,7 +198,7 @@ async function pollRequests() {
   }
   if (stat.size <= requestOffset) return;
 
-  const length = stat.size - requestOffset;
+  const length = Math.min(stat.size - requestOffset, 256 * 1024);
   const fd = fs.openSync(requestsPath, 'r');
   try {
     const buffer = Buffer.alloc(length);
@@ -215,7 +215,7 @@ async function pollRequests() {
     if (!line.trim()) continue;
     try {
       const request = JSON.parse(line);
-      if (!request || !/^[a-zA-Z0-9_-]{8,128}$/.test(request.id ?? '')) continue;
+      if (!request || typeof request.id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(request.id)) continue;
       if (request.sessionId !== sessionId) continue;
       if (acceptedRequests.has(request.id) || fs.existsSync(safeResponsePath(request.id))) continue;
       journal(request.id, 'queued', request.tool);
@@ -300,9 +300,13 @@ async function main() {
   }, 1000);
   heartbeat.unref?.();
 
+  let idleDelay = 40;
   while (running) {
+    const previousOffset = requestOffset;
     await pollRequests();
-    await new Promise(resolve => setTimeout(resolve, 40));
+    const active = drainingRequests || stoppingRequests || pendingRequests.length > 0;
+    idleDelay = active || requestOffset !== previousOffset ? 40 : Math.min(200, idleDelay + 20);
+    await new Promise(resolve => setTimeout(resolve, idleDelay));
   }
 }
 
