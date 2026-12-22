@@ -81,6 +81,13 @@ function journal(id, state, tool) {
   fs.appendFileSync(journalPath, JSON.stringify({ id, state, tool, at: new Date().toISOString() }) + '\n');
 }
 
+function hasConfirmedResponse(previous, id) {
+  try {
+    const response = JSON.parse(fs.readFileSync(path.join(previous, 'responses', id + '.json'), 'utf8'));
+    return response.id === id && response.sessionId === path.basename(previous) && typeof response.ok === 'boolean' && response.outcomeUnknown !== true;
+  } catch { return false; }
+}
+
 async function recoverPreviousRequests() {
   const recovered = [];
   for (const entry of fs.readdirSync(sessionsRoot, { withFileTypes: true })) {
@@ -89,22 +96,23 @@ async function recoverPreviousRequests() {
     const file = path.join(previous, 'journal.jsonl');
     if (!fs.existsSync(file)) continue;
     const states = new Map();
+    let invalidJournal = false;
     const input = fs.createReadStream(file, { encoding: 'utf8' });
     const lines = createInterface({ input, crlfDelay: Infinity });
     for await (const line of lines) {
       try {
         const record = JSON.parse(line);
-        if (typeof record.id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(record.id)) continue;
-        if (fs.existsSync(path.join(previous, 'responses', record.id + '.json'))) continue;
+        if (typeof record.id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(record.id) || !['queued', 'started'].includes(record.state)) { invalidJournal = true; continue; }
         states.set(record.id, record);
-      } catch {}
+      } catch { if (line.trim()) invalidJournal = true; }
     }
+    for (const id of states.keys()) if (hasConfirmedResponse(previous, id)) states.delete(id);
     const age = Date.now() - fs.statSync(file).mtimeMs;
-    if (states.size > 0) retention.protectedSessions++;
+    if (invalidJournal || states.size > 0) retention.protectedSessions++;
     else if (age >= retention.minimumAgeDays * 86400000) retention.eligibleSessions++;
     for (const record of states.values()) {
       if (!/^[a-zA-Z0-9_-]{8,128}$/.test(record.id)) continue;
-      if (fs.existsSync(path.join(previous, 'responses', record.id + '.json'))) continue;
+      if (hasConfirmedResponse(previous, record.id)) continue;
       recovered.push({ sessionId: entry.name, id: record.id, tool: record.tool, state: record.state === 'queued' ? 'not_started' : 'unknown_outcome' });
     }
   }
