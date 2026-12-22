@@ -31,7 +31,7 @@ const responsesDir = path.join(sessionDir, 'responses');
 const toolsPath = path.join(sessionDir, 'tools.json');
 const journalPath = path.join(sessionDir, 'journal.jsonl');
 let recoveredRequests = [];
-const retention = { minimumAgeDays: 30, eligibleSessions: 0, protectedSessions: 0 };
+const retention = { minimumAgeDays: 30, eligibleSessions: 0, protectedSessions: 0, archiveEnabled: process.env.RDC_FREEFALL_ARCHIVE === '1', archivedSessions: 0, archiveErrors: 0 };
 const metrics = { completed: 0, failed: 0, queueMs: 0, executionMs: 0, last: null };
 
 let running = true;
@@ -109,7 +109,20 @@ async function recoverPreviousRequests() {
     for (const id of states.keys()) if (hasConfirmedResponse(previous, id)) states.delete(id);
     const age = Date.now() - fs.statSync(file).mtimeMs;
     if (invalidJournal || states.size > 0) retention.protectedSessions++;
-    else if (age >= retention.minimumAgeDays * 86400000) retention.eligibleSessions++;
+    else if (age >= retention.minimumAgeDays * 86400000) {
+      retention.eligibleSessions++;
+      if (retention.archiveEnabled && /^[a-z0-9]+-[a-f0-9]{8}$/.test(entry.name)) {
+        try {
+          const archiveRoot = path.join(root, 'archive');
+          fs.mkdirSync(archiveRoot, { recursive: true });
+          const destination = path.join(archiveRoot, entry.name);
+          if (fs.existsSync(destination)) throw new Error('Archive destination already exists');
+          // Rename on the same volume preserves the complete session for manual restoration.
+          fs.renameSync(previous, destination);
+          retention.archivedSessions++;
+        } catch { retention.archiveErrors++; }
+      }
+    }
     for (const record of states.values()) {
       if (!/^[a-zA-Z0-9_-]{8,128}$/.test(record.id)) continue;
       if (hasConfirmedResponse(previous, record.id)) continue;
