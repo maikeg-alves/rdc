@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
+import { createInterface } from 'node:readline';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -78,7 +79,7 @@ function journal(id, state, tool) {
   fs.appendFileSync(journalPath, JSON.stringify({ id, state, tool, at: new Date().toISOString() }) + '\n');
 }
 
-function recoverPreviousRequests() {
+async function recoverPreviousRequests() {
   const recovered = [];
   for (const entry of fs.readdirSync(sessionsRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === sessionId) continue;
@@ -86,8 +87,15 @@ function recoverPreviousRequests() {
     const file = path.join(previous, 'journal.jsonl');
     if (!fs.existsSync(file)) continue;
     const states = new Map();
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      try { const record = JSON.parse(line); states.set(record.id, record); } catch {}
+    const input = fs.createReadStream(file, { encoding: 'utf8' });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    for await (const line of lines) {
+      try {
+        const record = JSON.parse(line);
+        if (typeof record.id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(record.id)) continue;
+        if (fs.existsSync(path.join(previous, 'responses', record.id + '.json'))) continue;
+        states.set(record.id, record);
+      } catch {}
     }
     for (const record of states.values()) {
       if (!/^[a-zA-Z0-9_-]{8,128}$/.test(record.id)) continue;
@@ -271,9 +279,9 @@ async function main() {
   }
 
   fs.mkdirSync(responsesDir, { recursive: true });
-  recoveredRequests = recoverPreviousRequests();
   fs.writeFileSync(requestsPath, '');
   writeStatus('starting');
+  recoveredRequests = await recoverPreviousRequests();
 
   client = new Client({ name: 'rdc-freefall-interactive', version: '1.0.0' }, { capabilities: {} });
   transport = new StdioClientTransport({
