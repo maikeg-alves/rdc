@@ -191,6 +191,9 @@ let partialReplyLine = '';
 let assistantReplyQueue = [];
 let assistantTyping = false;
 let freefallBridgeChild = null;
+let freefallRetryTimer = null;
+let freefallRetryAttempt = 0;
+let freefallStartedAt = 0;
 let voiceChild = null;
 let voiceState = 'off';
 let voiceStopping = false;
@@ -668,8 +671,18 @@ function handleVoiceEvent(event) {
   }
 }
 
+function scheduleFreefallReconnect() {
+  if (shuttingDown || !freefallInteractiveEnabled || freefallRetryTimer) return;
+  if (Date.now() - freefallStartedAt > 60_000) freefallRetryAttempt = 0;
+  const delay = Math.min(30_000, 1000 * 2 ** Math.min(freefallRetryAttempt++, 5));
+  freefallRetryTimer = setTimeout(() => {
+    freefallRetryTimer = null;
+    if (!shuttingDown && !startFreefallInteractiveBridge()) scheduleFreefallReconnect();
+  }, delay);
+}
+
 function startFreefallInteractiveBridge() {
-  if (!freefallInteractiveEnabled) return false;
+  if (shuttingDown || !freefallInteractiveEnabled) return false;
   if (freefallBridgeChild && freefallBridgeChild.exitCode === null) return true;
   if (!fs.existsSync(freefallInteractiveScript)) {
     if (debug) writeBody(color(ansi.yellow, ' freefall: script de bridge interativo ausente'));
@@ -691,6 +704,7 @@ function startFreefallInteractiveBridge() {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   freefallBridgeChild = launched;
+  freefallStartedAt = Date.now();
 
   launched.stdout?.setEncoding('utf8');
   launched.stdout?.on('data', chunk => {
@@ -713,6 +727,7 @@ function startFreefallInteractiveBridge() {
     if (freefallBridgeChild !== launched) return;
     freefallBridgeChild = null;
     writeBody(color(ansi.red, ' freefall bridge: ' + String(error)));
+    scheduleFreefallReconnect();
     drawChrome(true);
   });
 
@@ -722,6 +737,7 @@ function startFreefallInteractiveBridge() {
     if (!shuttingDown && code !== 0) {
       writeBody(color(ansi.yellow, ` freefall bridge encerrou (exit ${code ?? '?'})`));
     }
+    scheduleFreefallReconnect();
     drawChrome(true);
   });
 
@@ -730,6 +746,8 @@ function startFreefallInteractiveBridge() {
 }
 
 function stopFreefallInteractiveBridge() {
+  if (freefallRetryTimer) clearTimeout(freefallRetryTimer);
+  freefallRetryTimer = null;
   const active = freefallBridgeChild;
   freefallBridgeChild = null;
   if (active?.pid) killProcessTree(active.pid);
@@ -1457,7 +1475,7 @@ function cleanup(code = 0) {
   shuttingDown = true;
 
   if (voiceChild) stopVoice();
-  if (freefallBridgeChild) stopFreefallInteractiveBridge();
+  stopFreefallInteractiveBridge();
   if (child?.pid) killProcessTree(child.pid);
 
   try {
