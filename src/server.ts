@@ -1485,7 +1485,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         const filteredTools = allTools.filter(tool => shouldIncludeTool(tool.name));
         const chromeTools = await listChromeTools();
         const windowsTools = await listWindowsTools();
-        const freefallTools = await listFreefallTools();
+        const freefallTools = process.env.RDC_FREEFALL_EXPOSE_DIRECT === '1'
+            ? await listFreefallTools()
+            : [];
         const powershellTools = await listPowerShellTools().catch(() => []);
 
         // logToStderr('debug', `Returning ${filteredTools.length + chromeTools.length} tools for client: ${currentClient?.name || 'unknown'}`);

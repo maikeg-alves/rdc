@@ -125,6 +125,7 @@ export function getFreefallStatus() {
     return {
         installed: Boolean(command),
         enabled: process.env.RDC_FREEFALL_ENABLED !== '0',
+        directToolsExposed: process.env.RDC_FREEFALL_EXPOSE_DIRECT === '1',
         command: command ?? null,
         managedRuntime: fs.existsSync(managedCommand),
         connected: Boolean(client),
