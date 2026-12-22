@@ -26,7 +26,26 @@ async function windowsReady(): Promise<boolean> {
     return (await listWindowsTools()).length > 0;
 }
 
+// Serialize mutating hybrid RPC submissions without blocking status or stop.
+let activeMutation: string | null = null;
+
 export async function desktopControl(args: Record<string, unknown>) {
+    const action = typeof args.action === 'string' ? args.action.trim() : '';
+    if (!['task', 'act', 'set_mode'].includes(action)) {
+        return dispatchDesktopControl(args);
+    }
+    if (activeMutation !== null) {
+        return errorText(`Desktop mutation already in progress: ${activeMutation}. Inspect task state before retrying.`);
+    }
+    activeMutation = action;
+    try {
+        return await dispatchDesktopControl(args);
+    } finally {
+        activeMutation = null;
+    }
+}
+
+async function dispatchDesktopControl(args: Record<string, unknown>) {
     const action = typeof args.action === 'string' ? args.action.trim() : '';
     const backend = (typeof args.backend === 'string' ? args.backend : 'auto') as DesktopBackend;
 
@@ -37,6 +56,7 @@ export async function desktopControl(args: Record<string, unknown>) {
         ]);
         return resultText({
             selected: 'auto',
+            activeMutation,
             freefall: { ...getFreefallStatus(), availableTools: freefallTools.map((tool) => tool.name) },
             windows: { ...getWindowsStatus(), availableTools: windowsTools.map((tool) => tool.name) },
             policy: {
