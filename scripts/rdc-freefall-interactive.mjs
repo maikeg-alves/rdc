@@ -54,6 +54,9 @@ function writeStatus(state, extra = {}) {
     processing: drainingRequests,
     stopping: stoppingRequests,
     recoveredRequests: recoveredRequests.slice(-100),
+    retainedRequestIds: acceptedRequests.size,
+    requestLogBytes: requestOffset,
+    memoryRssBytes: process.memoryUsage.rss(),
     metrics: { ...metrics, averageQueueMs: metrics.completed ? Math.round(metrics.queueMs / metrics.completed) : null, averageExecutionMs: metrics.completed ? Math.round(metrics.executionMs / metrics.completed) : null },
     toolsPath,
     requestsPath,
@@ -105,6 +108,8 @@ function writeResponse(id, payload) {
     fs.writeFileSync(target, JSON.stringify(payload));
     try { fs.unlinkSync(temp); } catch {}
   }
+  // Persisted responses retain deduplication after releasing completed IDs.
+  acceptedRequests.delete(id);
 }
 
 async function handleRequest(request) {
