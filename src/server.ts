@@ -42,6 +42,13 @@ WINDOWS MCP CONTROL HANDOFF — IMPORTANT ON FIRST ACCESS
 - On USER_CONTROL, briefly tell the user that desktop control is waiting and ask them to avoid moving the mouse or typing if they want the task to proceed. This is an informational notice, not a question: continue waiting and retrying without requiring a reply. If waiting persists, provide occasional concise updates, not one per retry. Do not announce a tool failure solely because of USER_CONTROL. Never bypass physical-input priority, pause, or stop controls.
 - If wait_seconds is absent, invalid, or control is paused, do not spin or bypass safety; explain the situation when appropriate.
 
+HYBRID DESKTOP CONTROL
+- Use desktop_control action=status when desktop backend capability is uncertain.
+- Prefer desktop_control action=task for semantic or multi-step GUI work when Freefall is available. Prefer direct windows_* tools for deterministic snapshots, clicks, typing, accessibility operations and as the fallback path.
+- Never retry a Freefall task blindly after a reconnect, restart, or unknown task id. Inspect the current screen or task state first.
+- Freefall drive mode requires explicit Freefall consent. Never bypass user takeover, stop, safety, or confirmation controls.
+- The outbound-action confirmation policy below applies regardless of whether Freefall, Windows MCP, Chrome, or another backend performs the final action.
+
 BROWSER CONTINUITY POLICY
 - The Chrome integration is designed to work inside the user's already-open Chrome and preserve the user's foreground browsing session.
 - Before opening or navigating anything, call chrome_list_pages and look for an existing page whose URL/title/app matches the user's request.
@@ -126,6 +133,7 @@ import { getChatBridgeStatus, getNextTerminalMessage, acknowledgeTerminalMessage
 import { listChromeTools, callChromeTool, isChromeTool } from './child-mcp/chrome.js';
 import { listWindowsTools, callWindowsTool, isWindowsTool } from './child-mcp/windows.js';
 import { listFreefallTools, callFreefallTool, isFreefallTool, getFreefallStatus } from './child-mcp/freefall.js';
+import { desktopControl } from './tools/desktop/hybrid.js';
 import { listPowerShellTools, callPowerShellTool, isPowerShellTool } from './child-mcp/powershell.js';
 import { getReaStatus, listReaTools, callReaTool } from './child-mcp/rea.js';
 import { getUsageStats } from './tools/usage.js';
@@ -1384,6 +1392,33 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 },
             },
             {
+                name: "desktop_control",
+                description: "Hybrid high-level desktop controller. action=status reports Freefall and Windows MCP readiness. Semantic multi-step tasks prefer Freefall when available; deterministic UI operations stay available through direct windows_* tools. backend can force auto, freefall, or windows. Existing takeover, consent, safety and confirmation rules are preserved.",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["action"],
+                    properties: {
+                        action: { type: "string", enum: ["status", "observe", "task", "task_status", "tasks", "act", "point", "stop", "set_mode"] },
+                        backend: { type: "string", enum: ["auto", "freefall", "windows"], default: "auto" },
+                        text: { type: "string" },
+                        mode: { type: "string", enum: ["dry-run", "background", "drive", "guide"] },
+                        provider: { type: "string" },
+                        decider: { type: "string" },
+                        id: { type: "number" },
+                        lines: { type: "array", items: { type: "string" } },
+                        instruction: { type: "string" },
+                        options: { type: "object", additionalProperties: true }
+                    }
+                },
+                annotations: {
+                    title: "Hybrid Desktop Control",
+                    readOnlyHint: false,
+                    openWorldHint: false,
+                    destructiveHint: true,
+                },
+            },
+            {
                 name: "freefall_bridge",
                 description: "Stable RDC proxy for the optional Freefall computer-use backend. Use tool=status to inspect installation/connection, tool=list_tools to discover Freefall MCP tools, or pass a Freefall tool name and its arguments. Freefall remains optional and Windows MCP stays available as fallback.",
                 inputSchema: {
@@ -1585,6 +1620,11 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                     : `chrome_${requestedTool}`;
                 result = await callChromeTool(chromeName, childArgs);
             }
+        } else if (name === 'desktop_control') {
+            const input = (args && typeof args === 'object' && !Array.isArray(args))
+                ? args as Record<string, unknown>
+                : {};
+            result = await desktopControl(input) as ServerResult;
         } else if (name === 'freefall_bridge') {
             const proxyArgs = (args && typeof args === 'object') ? args as Record<string, unknown> : {};
             const requestedTool = typeof proxyArgs.tool === 'string' ? proxyArgs.tool.trim() : '';

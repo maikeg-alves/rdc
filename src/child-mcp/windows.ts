@@ -66,6 +66,25 @@ async function connect(): Promise<Client> {
 }
 
 export function isWindowsTool(name: string): boolean { return name.startsWith(prefix); }
+
+export function getWindowsStatus() {
+  let persisted: Record<string, unknown> | null = null;
+  try {
+    persisted = JSON.parse(fs.readFileSync(statusPath, 'utf8')) as Record<string, unknown>;
+  } catch {
+    // A missing status file means the child MCP has not reported yet.
+  }
+  return {
+    enabled: process.platform === 'win32' && process.env.RDC_WINDOWS_MCP_ENABLED === '1',
+    connected: Boolean(client),
+    pid: transport?.pid ?? null,
+    toolsCount,
+    startedAt: startedAt ?? null,
+    lastActivity: lastActivity ?? null,
+    persisted,
+  };
+}
+
 export async function listWindowsTools(): Promise<any[]> {
   if (process.platform !== 'win32' || process.env.RDC_WINDOWS_MCP_ENABLED !== '1') {
     status('disabled');
