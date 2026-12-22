@@ -31,6 +31,7 @@ const responsesDir = path.join(sessionDir, 'responses');
 const toolsPath = path.join(sessionDir, 'tools.json');
 const journalPath = path.join(sessionDir, 'journal.jsonl');
 let recoveredRequests = [];
+const retention = { minimumAgeDays: 30, eligibleSessions: 0, protectedSessions: 0 };
 const metrics = { completed: 0, failed: 0, queueMs: 0, executionMs: 0, last: null };
 
 let running = true;
@@ -55,6 +56,7 @@ function writeStatus(state, extra = {}) {
     processing: drainingRequests,
     stopping: stoppingRequests,
     recoveredRequests: recoveredRequests.slice(-100),
+    retention,
     retainedRequestIds: acceptedRequests.size,
     requestLogBytes: requestOffset,
     memoryRssBytes: process.memoryUsage.rss(),
@@ -97,6 +99,9 @@ async function recoverPreviousRequests() {
         states.set(record.id, record);
       } catch {}
     }
+    const age = Date.now() - fs.statSync(file).mtimeMs;
+    if (states.size > 0) retention.protectedSessions++;
+    else if (age >= retention.minimumAgeDays * 86400000) retention.eligibleSessions++;
     for (const record of states.values()) {
       if (!/^[a-zA-Z0-9_-]{8,128}$/.test(record.id)) continue;
       if (fs.existsSync(path.join(previous, 'responses', record.id + '.json'))) continue;
