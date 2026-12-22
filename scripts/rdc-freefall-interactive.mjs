@@ -113,6 +113,32 @@ async function handleRequest(request) {
   }
 }
 
+// Keep polling while a mutation is running so stop can reach Freefall.
+const pendingRequests = [];
+let drainingRequests = false;
+let stoppingRequests = false;
+
+function rejectQueued(request, error) {
+  writeResponse(request.id, { ok: false, id: request.id, sessionId, error, completedAt: new Date().toISOString() });
+}
+
+function reportQueueError(error) {
+  lastError = error instanceof Error ? error.message : String(error);
+  if (running) writeStatus('online');
+}
+
+async function drainRequests() {
+  if (drainingRequests || stoppingRequests) return;
+  drainingRequests = true;
+  try {
+    while (running && !stoppingRequests && pendingRequests.length) {
+      await handleRequest(pendingRequests.shift());
+    }
+  } finally {
+    drainingRequests = false;
+  }
+}
+
 async function pollRequests() {
   let stat;
   try {
@@ -138,12 +164,31 @@ async function pollRequests() {
   for (const line of lines) {
     if (!line.trim()) continue;
     try {
-      await handleRequest(JSON.parse(line));
+      const request = JSON.parse(line);
+      if (!request || !/^[a-zA-Z0-9_-]{8,128}$/.test(request.id ?? '')) continue;
+      const deadline = request.deadline ?? (Date.parse(request.createdAt) + 30_000);
+      if (request.tool === 'freefall_stop' && request.sessionId === sessionId && Number.isFinite(deadline) && deadline > Date.now()) {
+        if (stoppingRequests) {
+          rejectQueued(request, 'Stop already in progress.');
+          continue;
+        }
+        stoppingRequests = true;
+        for (const queued of pendingRequests.splice(0)) rejectQueued(queued, 'Cancelled before execution by stop.');
+        void handleRequest(request).catch(reportQueueError).finally(() => {
+          stoppingRequests = false;
+          void drainRequests().catch(reportQueueError);
+        });
+      } else if (stoppingRequests || pendingRequests.length >= 64) {
+        rejectQueued(request, stoppingRequests ? 'Stop in progress; request not executed.' : 'Freefall queue full; request not executed.');
+      } else {
+        pendingRequests.push(request);
+      }
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
       writeStatus('online');
     }
   }
+  void drainRequests().catch(reportQueueError);
 }
 
 async function shutdown(code = 0) {
