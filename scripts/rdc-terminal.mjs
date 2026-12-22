@@ -28,6 +28,11 @@ const chatBridgeLeaseFile = path.join(chatDir, 'bridge-lease.json');
 const pidFile = path.join(home, '.rdc', 'rdc.pid');
 const chromeDevToolsPortFile = path.join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'DevToolsActivePort');
 const windowsStatusFile = path.join(home, '.rdc', 'windows-mcp-status.json');
+const voiceDir = path.join(home, '.rdc', 'voice');
+const voiceStatusFile = path.join(voiceDir, 'status.json');
+const voicePython = process.env.RDC_VOICE_PYTHON || path.join(voiceDir, '.venv', 'Scripts', 'python.exe');
+const voiceScript = path.join(root, 'scripts', 'rdc-voice-listener.py');
+
 function windowsStatus() {
   if (process.env.RDC_WINDOWS_MCP_ENABLED !== '1') return 'OFF';
   try {
@@ -41,6 +46,7 @@ const healthUrl = process.env.RDC_HEALTH_URL || 'http://127.0.0.1:8080/readyz';
 let debug = process.argv.includes('--debug');
 const demo = process.argv.includes('--demo');
 const check = process.argv.includes('--check');
+const voiceRequested = process.argv.includes('--voice') || process.env.RDC_VOICE === '1';
 
 fs.mkdirSync(logDir, { recursive: true });
 fs.mkdirSync(chatDir, { recursive: true });
@@ -163,6 +169,14 @@ let replyOffset = fs.existsSync(chatRepliesFile) ? fs.statSync(chatRepliesFile).
 let partialReplyLine = '';
 let assistantReplyQueue = [];
 let assistantTyping = false;
+let voiceChild = null;
+let voiceState = 'off';
+let voiceStopping = false;
+let voiceStdoutBuffer = '';
+let voiceWakeWord = process.env.RDC_VOICE_WAKE_WORD || 'rdc';
+let voiceModel = process.env.RDC_VOICE_MODEL || 'small';
+let voiceDevice = process.env.RDC_VOICE_DEVICE || '';
+let voiceDetail = '';
 const chatMessageStates = new Map();
 const CHAT_PENDING_TIMEOUT_MS = 20000;
 const CHAT_RESPONSE_TIMEOUT_MS = 35000;
@@ -250,6 +264,14 @@ function stateBadge(state, kind = 'tunnel') {
   return color(ansi.red, kind === 'mcp' ? '● PARADO' : '● OFFLINE');
 }
 
+function voiceBadge() {
+  if (voiceState === 'listening') return color(ansi.green, '● LISTEN');
+  if (voiceState === 'starting' || voiceState === 'loading') return color(ansi.yellow, '● START');
+  if (voiceState === 'setup') return color(ansi.yellow, '● SETUP');
+  if (voiceState === 'error') return color(ansi.red, '● ERROR');
+  return color(ansi.gray, '● OFF');
+}
+
 function setupScreen() {
   if (!tty) return;
   process.stdout.write(ansi.altOn + ansi.hide + '\x1b[2J\x1b[H');
@@ -284,7 +306,7 @@ function drawChrome(force = false) {
     : '';
   const key = JSON.stringify([
     tunnelState, mcpState, chromeState, windowsStatus(), healthDetail, debug,
-    terminalCols(), terminalRows(), uptime, sessionStats
+    voiceState, voiceWakeWord, voiceDevice, terminalCols(), terminalRows(), uptime, sessionStats
   ]);
   if (!force && key === headerKey) return;
   headerKey = key;
@@ -324,6 +346,7 @@ function drawChrome(force = false) {
     color(ansi.dim, 'Chat') + ' ' + (isChatBridgeActive()
       ? color(ansi.green, '● LISTENING')
       : color(ansi.gray, '● IDLE')) + '   ' +
+    color(ansi.dim, 'Voice') + ' ' + voiceBadge() + '   ' +
     color(ansi.dim, 'Chrome') + ' ' + chromeBadge + '   ' +
     color(ansi.dim, 'Windows MCP') + ' ' + color(ansi.cyan, windowsStatus()) + '   ' +
     color(ansi.dim, 'Guard') + ' ' + color(ansi.green, '● SAFE') + '   ' +
@@ -375,7 +398,7 @@ function drawChrome(force = false) {
       : color(ansi.yellow, `HISTÓRICO · ${viewportTop + 1}/${Math.max(historyLines.length, 1)}`);
     process.stdout.write(
       '  ' + historyState +
-      color(ansi.dim, '   I chat   ↑↓/JK navegar   PgUp/PgDn página   Home topo   G/End live   D debug   Q sair')
+      color(ansi.dim, '   I chat   V voz   ↑↓/JK navegar   PgUp/PgDn página   Home topo   G/End live   D debug   Q sair')
     );
   }
 
@@ -520,10 +543,10 @@ function isChatBridgeActive() {
   }
 }
 
-function enqueueTerminalMessage(text) {
+function enqueueTerminalMessage(text, source = 'chat') {
   if (!isChatBridgeActive()) {
     writeBody('');
-    writeBody(' ' + color(ansi.cyan, 'YOU'));
+    writeBody(' ' + color(source === 'voice' ? ansi.green : ansi.cyan, source === 'voice' ? 'VOICE' : 'YOU'));
     for (const line of wrapAssistantText(text)) {
       writeBody(line ? '    ' + line : '');
     }
@@ -533,7 +556,7 @@ function enqueueTerminalMessage(text) {
   }
 
   const message = {
-    id: 'msg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8),
+    id: (source === 'voice' ? 'voice_' : 'msg_') + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8),
     sessionId: chatSessionId,
     createdAt: new Date().toISOString(),
     text: String(text).trim(),
@@ -541,7 +564,7 @@ function enqueueTerminalMessage(text) {
   if (!message.text) return null;
   fs.appendFileSync(chatMessagesFile, JSON.stringify(message) + '\n', 'utf8');
   writeBody('');
-  writeBody(' ' + color(ansi.cyan, 'YOU'));
+  writeBody(' ' + color(source === 'voice' ? ansi.green : ansi.cyan, source === 'voice' ? 'VOICE' : 'YOU'));
   for (const line of wrapAssistantText(message.text)) {
     writeBody(line ? '    ' + line : '');
   }
@@ -561,6 +584,279 @@ function enqueueTerminalMessage(text) {
   });
 
   return message;
+}
+
+function printVoiceStatus() {
+  const device = voiceDevice ? ` device=${voiceDevice}` : '';
+  const detail = voiceDetail ? ` · ${voiceDetail}` : '';
+  writeBody(color(
+    voiceState === 'error' ? ansi.red : voiceState === 'listening' ? ansi.green : ansi.gray,
+    ` voice ${voiceState} · wake="${voiceWakeWord || 'off'}" · model=${voiceModel}${device}${detail}`
+  ));
+}
+
+function handleVoiceEvent(event) {
+  if (!event || typeof event !== 'object') return;
+
+  if (event.type === 'loading_model') {
+    voiceState = 'loading';
+    voiceDetail = `carregando ${event.model || voiceModel}`;
+    drawChrome(true);
+    return;
+  }
+
+  if (event.type === 'ready') {
+    voiceState = 'listening';
+    voiceDetail = `${event.deviceName || 'microfone'} @ ${event.sampleRate || '?'}Hz`;
+    drawChrome(true);
+    writeBody(color(ansi.green, ` voice pronta · diga "${voiceWakeWord} ..." `));
+    return;
+  }
+
+  if (event.type === 'command' && typeof event.text === 'string' && event.text.trim()) {
+    voiceState = 'listening';
+    voiceDetail = 'comando reconhecido';
+    drawChrome(true);
+    enqueueTerminalMessage(event.text.trim(), 'voice');
+    return;
+  }
+
+  if (event.type === 'error') {
+    voiceState = 'listening';
+    voiceDetail = String(event.message || 'erro de transcrição');
+    drawChrome(true);
+    writeBody(color(ansi.yellow, ' voice: ' + voiceDetail));
+    return;
+  }
+
+  if (event.type === 'fatal') {
+    voiceState = 'error';
+    voiceDetail = String(event.message || 'falha no listener');
+    drawChrome(true);
+    writeBody(color(ansi.red, ' voice: ' + voiceDetail));
+    return;
+  }
+
+  if (debug && event.type === 'ignored') {
+    writeBody(color(ansi.gray, ' voice ignorou áudio sem wake word'));
+  }
+}
+
+function startVoice() {
+  if (voiceChild && voiceChild.exitCode === null) {
+    printVoiceStatus();
+    return true;
+  }
+
+  if (!fs.existsSync(voicePython) || !fs.existsSync(voiceScript)) {
+    voiceState = 'setup';
+    voiceDetail = !fs.existsSync(voicePython)
+      ? 'runtime ausente; execute scripts/setup-voice.ps1'
+      : 'listener ausente';
+    drawChrome(true);
+    writeBody(color(ansi.yellow, ' voice setup: ' + voiceDetail));
+    return false;
+  }
+
+  fs.mkdirSync(voiceDir, { recursive: true });
+  voiceState = 'starting';
+  voiceStopping = false;
+  voiceDetail = 'iniciando listener';
+  voiceStdoutBuffer = '';
+  drawChrome(true);
+
+  const args = [
+    voiceScript,
+    '--status-file', voiceStatusFile,
+    '--wake-word', voiceWakeWord,
+    '--model', voiceModel,
+    '--language', process.env.RDC_VOICE_LANGUAGE || 'pt',
+  ];
+  if (voiceDevice) args.push('--device', voiceDevice);
+  if (process.env.RDC_VOICE_THRESHOLD) args.push('--threshold', process.env.RDC_VOICE_THRESHOLD);
+
+  let launched;
+  try {
+    launched = spawn(voicePython, args, {
+      cwd: root,
+      env: process.env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    voiceState = 'error';
+    voiceDetail = String(error);
+    drawChrome(true);
+    writeBody(color(ansi.red, ' voice: ' + voiceDetail));
+    return false;
+  }
+
+  voiceChild = launched;
+
+  launched.stdout.setEncoding('utf8');
+  launched.stdout.on('data', chunk => {
+    if (voiceChild !== launched) return;
+    voiceStdoutBuffer += chunk;
+    const lines = voiceStdoutBuffer.split(/\r?\n/);
+    voiceStdoutBuffer = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        handleVoiceEvent(JSON.parse(line));
+      } catch {
+        if (debug) writeBody(color(ansi.gray, ' [voice] ' + cleanAnsi(line)));
+      }
+    }
+  });
+
+  launched.stderr.setEncoding('utf8');
+  launched.stderr.on('data', chunk => {
+    if (debug && voiceChild === launched) {
+      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+        writeBody(color(ansi.gray, ' [voice] ' + cleanAnsi(line)));
+      }
+    }
+  });
+
+  launched.on('error', error => {
+    if (voiceChild !== launched) return;
+    voiceState = 'error';
+    voiceDetail = String(error);
+    drawChrome(true);
+  });
+
+  launched.on('exit', code => {
+    if (voiceChild !== launched) return;
+    voiceChild = null;
+    if (voiceStopping || code === 0) {
+      voiceState = 'off';
+      voiceDetail = '';
+    } else {
+      voiceState = 'error';
+      voiceDetail = `listener encerrou (exit ${code ?? '?'})`;
+      writeBody(color(ansi.red, ' voice: ' + voiceDetail));
+    }
+    voiceStopping = false;
+    drawChrome(true);
+  });
+
+  return true;
+}
+
+function stopVoice() {
+  if (!voiceChild) {
+    voiceState = 'off';
+    voiceDetail = '';
+    drawChrome(true);
+    return;
+  }
+  const active = voiceChild;
+  voiceChild = null;
+  voiceStopping = true;
+  if (active.pid) killProcessTree(active.pid);
+  voiceState = 'off';
+  voiceDetail = '';
+  drawChrome(true);
+  writeBody(color(ansi.gray, ' voice desativada'));
+}
+
+function listVoiceDevices() {
+  if (!fs.existsSync(voicePython) || !fs.existsSync(voiceScript)) {
+    voiceState = 'setup';
+    voiceDetail = 'runtime ausente; execute scripts/setup-voice.ps1';
+    drawChrome(true);
+    writeBody(color(ansi.yellow, ' voice setup: ' + voiceDetail));
+    return;
+  }
+  const result = spawnSync(voicePython, [
+    voiceScript,
+    '--status-file', voiceStatusFile,
+    '--list-devices',
+  ], {
+    cwd: root,
+    env: process.env,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 15000,
+  });
+  if (result.error || result.status !== 0) {
+    writeBody(color(ansi.red, ' voice devices: ' + (result.error?.message || result.stderr || 'falha')));
+    return;
+  }
+  writeBody(color(ansi.cyan, ' VOICE DEVICES'));
+  for (const line of String(result.stdout || '').split(/\r?\n/).filter(Boolean)) {
+    try {
+      const item = JSON.parse(line);
+      writeBody(`    [${item.index}] ${item.name} · ${item.sampleRate}Hz · ${item.inputChannels}ch`);
+    } catch {}
+  }
+}
+
+function handleLocalChatCommand(text) {
+  const trimmed = String(text || '').trim();
+  if (!/^\/voice(?:\s|$)/i.test(trimmed)) return false;
+
+  const parts = trimmed.split(/\s+/);
+  const action = (parts[1] || 'status').toLowerCase();
+  const value = parts.slice(2).join(' ').trim();
+
+  if (action === 'on' || action === 'start') {
+    startVoice();
+    return true;
+  }
+  if (action === 'off' || action === 'stop') {
+    stopVoice();
+    return true;
+  }
+  if (action === 'status') {
+    printVoiceStatus();
+    return true;
+  }
+  if (action === 'devices') {
+    listVoiceDevices();
+    return true;
+  }
+  if (action === 'wake') {
+    if (!value) {
+      writeBody(color(ansi.yellow, ' uso: /voice wake <palavra>'));
+      return true;
+    }
+    const wasRunning = Boolean(voiceChild);
+    if (wasRunning) stopVoice();
+    voiceWakeWord = value.toLowerCase() === 'off' ? '' : value;
+    writeBody(color(ansi.gray, ` wake word: ${voiceWakeWord || 'desativada'}`));
+    if (wasRunning) startVoice();
+    drawChrome(true);
+    return true;
+  }
+  if (action === 'device') {
+    const wasRunning = Boolean(voiceChild);
+    if (wasRunning) stopVoice();
+    voiceDevice = value;
+    writeBody(color(ansi.gray, ` voice device: ${voiceDevice || 'auto'}`));
+    if (wasRunning) startVoice();
+    drawChrome(true);
+    return true;
+  }
+  if (action === 'model') {
+    if (!value) {
+      writeBody(color(ansi.yellow, ' uso: /voice model <tiny|base|small|...>'));
+      return true;
+    }
+    const wasRunning = Boolean(voiceChild);
+    if (wasRunning) stopVoice();
+    voiceModel = value;
+    writeBody(color(ansi.gray, ` voice model: ${voiceModel}`));
+    if (wasRunning) startVoice();
+    drawChrome(true);
+    return true;
+  }
+
+  writeBody(color(
+    ansi.gray,
+    ' /voice on | off | status | devices | device <id/nome> | wake <palavra|off> | model <nome>'
+  ));
+  return true;
 }
 
 
@@ -751,7 +1047,7 @@ function handleChatInputKey(key) {
     chatInputMode = false;
     chatInput = '';
     drawChrome(true);
-    if (text) enqueueTerminalMessage(text);
+    if (text && !handleLocalChatCommand(text)) enqueueTerminalMessage(text);
     return true;
   }
 
@@ -1066,6 +1362,7 @@ function cleanup(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
 
+  if (voiceChild) stopVoice();
   if (child?.pid) killProcessTree(child.pid);
 
   try {
@@ -1201,6 +1498,11 @@ if (demo) {
         drawChrome(true);
         return;
       }
+      if (key.toLowerCase() === 'v') {
+        if (voiceChild) stopVoice();
+        else startVoice();
+        return;
+      }
       if (handleNavigationKey(key)) return;
       if (key.toLowerCase() === 'd') {
         debug = !debug;
@@ -1216,6 +1518,8 @@ if (demo) {
       renderViewport();
     });
   }
+
+  if (voiceRequested) startVoice();
 
   checkHealth();
   const healthTimer = setInterval(checkHealth, 1000);
