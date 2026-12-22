@@ -770,7 +770,7 @@ function stopFreefallInteractiveBridge() {
   drawChrome(true);
 }
 
-function startVoice(once = false) {
+function startVoice(once = false, ptt = false) {
   if (voiceChild && voiceChild.exitCode === null) {
     printVoiceStatus();
     return true;
@@ -801,6 +801,7 @@ function startVoice(once = false) {
     '--language', process.env.RDC_VOICE_LANGUAGE || 'pt',
   ];
   if (once) args.push('--once');
+  if (ptt) args.push('--ptt');
   if (voiceDevice) args.push('--device', voiceDevice);
   if (process.env.RDC_VOICE_THRESHOLD) args.push('--threshold', process.env.RDC_VOICE_THRESHOLD);
 
@@ -950,6 +951,14 @@ function handleLocalChatCommand(text) {
   const action = (parts[1] || 'status').toLowerCase();
   const value = parts.slice(2).join(' ').trim();
 
+  if (action === 'ptt') {
+    if (voiceChild) {
+      writeBody(' voice: use /voice off antes de ativar F8');
+      return true;
+    }
+    startVoice(false, true);
+    return true;
+  }
   if (action === 'talk') {
     if (voiceChild) {
       writeBody(color(ansi.yellow, ' voice: encerre a captura atual com /voice off'));

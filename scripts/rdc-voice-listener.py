@@ -193,6 +193,7 @@ def main() -> int:
     parser.add_argument("--max-speech-ms", type=int, default=12000)
     parser.add_argument("--list-devices", action="store_true")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--ptt", action="store_true")
     args = parser.parse_args()
 
     if args.list_devices:
@@ -244,6 +245,44 @@ def main() -> int:
         emit("loading_model", model=args.model, device=index, deviceName=device_name, channels=channels)
 
         model = WhisperModel(args.model, device="cpu", compute_type="int8")
+
+        if args.ptt:
+            import ctypes
+            if sys.platform != 'win32':
+                raise RuntimeError('Push-to-talk requires Windows')
+            key_down = lambda: bool(ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8000)
+            emit('ready', wakeWord='F8', model=args.model, deviceName=device_name)
+            while running:
+                write_status(status_file, 'ptt_ready', key='F8')
+                while running and key_down():
+                    time.sleep(0.025)
+                while running and not key_down():
+                    time.sleep(0.025)
+                if not running:
+                    break
+                frames = []
+                while not audio_queue.empty():
+                    audio_queue.get_nowait()
+                deadline = time.monotonic() + args.max_speech_ms / 1000
+                write_status(status_file, 'recording', key='F8')
+                with sd.RawInputStream(device=index, samplerate=sample_rate, channels=channels, dtype='int16', blocksize=blocksize, callback=callback):
+                    while running and key_down() and time.monotonic() < deadline:
+                        try:
+                            frames.append(audio_queue.get(timeout=0.05))
+                        except queue.Empty:
+                            pass
+                if not running or len(frames) * frame_ms < args.min_speech_ms:
+                    continue
+                write_status(status_file, 'transcribing', key='F8')
+                with tempfile.TemporaryDirectory(prefix='rdc-ptt-') as directory:
+                    audio_path = Path(directory) / 'capture.wav'
+                    write_wav(audio_path, frames, sample_rate, channels)
+                    command = extract_command(transcribe(model, audio_path, args.language), '')
+                    if running and command:
+                        emit('command', text=command)
+            write_status(status_file, 'stopped')
+            emit('stopped')
+            return 0
 
         stream = sd.RawInputStream(
             device=index,
