@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -31,6 +32,7 @@ const toolsPath = path.join(sessionDir, 'tools.json');
 let running = true;
 let requestOffset = 0;
 let requestPartial = '';
+const requestDecoder = new StringDecoder('utf8');
 let client;
 let transport;
 let tools = [];
@@ -45,6 +47,9 @@ function writeStatus(state, extra = {}) {
     freefallPid: transport?.pid ?? null,
     command,
     toolsCount: tools.length,
+    queueDepth: pendingRequests.length,
+    processing: drainingRequests,
+    stopping: stoppingRequests,
     toolsPath,
     requestsPath,
     responsesDir,
@@ -109,7 +114,7 @@ async function handleRequest(request) {
       completedAt: new Date().toISOString(),
     });
   } finally {
-    writeStatus('online');
+    if (running) writeStatus('online');
   }
 }
 
@@ -152,9 +157,9 @@ async function pollRequests() {
   const fd = fs.openSync(requestsPath, 'r');
   try {
     const buffer = Buffer.alloc(length);
-    fs.readSync(fd, buffer, 0, length, requestOffset);
-    requestOffset = stat.size;
-    requestPartial += buffer.toString('utf8');
+    const bytesRead = fs.readSync(fd, buffer, 0, length, requestOffset);
+    requestOffset += bytesRead;
+    requestPartial += requestDecoder.write(buffer.subarray(0, bytesRead));
   } finally {
     fs.closeSync(fd);
   }
