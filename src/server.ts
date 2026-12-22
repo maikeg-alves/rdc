@@ -125,6 +125,7 @@ import { listWifiNetworks, getWifiStatus } from './tools/wifi.js';
 import { getChatBridgeStatus, getNextTerminalMessage, acknowledgeTerminalMessage, replyToTerminal } from './tools/terminal-chat.js';
 import { listChromeTools, callChromeTool, isChromeTool } from './child-mcp/chrome.js';
 import { listWindowsTools, callWindowsTool, isWindowsTool } from './child-mcp/windows.js';
+import { listFreefallTools, callFreefallTool, isFreefallTool, getFreefallStatus } from './child-mcp/freefall.js';
 import { listPowerShellTools, callPowerShellTool, isPowerShellTool } from './child-mcp/powershell.js';
 import { getReaStatus, listReaTools, callReaTool } from './child-mcp/rea.js';
 import { getUsageStats } from './tools/usage.js';
@@ -1383,6 +1384,25 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 },
             },
             {
+                name: "freefall_bridge",
+                description: "Stable RDC proxy for the optional Freefall computer-use backend. Use tool=status to inspect installation/connection, tool=list_tools to discover Freefall MCP tools, or pass a Freefall tool name and its arguments. Freefall remains optional and Windows MCP stays available as fallback.",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["tool"],
+                    properties: {
+                        tool: { type: "string", description: "status, list_tools, or a Freefall MCP tool such as freefall_observe, freefall_run_task, freefall_act, freefall_stop." },
+                        arguments: { type: "object", additionalProperties: true, description: "Arguments matching the selected Freefall tool schema." }
+                    }
+                },
+                annotations: {
+                    title: "Freefall Bridge",
+                    readOnlyHint: false,
+                    openWorldHint: false,
+                    destructiveHint: false,
+                },
+            },
+            {
                 name: "windows_mcp",
                 description: "Stable proxy for Windows MCP desktop automation. FIRST ACCESS: USER_CONTROL (status.state=user, status.wait_seconds) means the user temporarily owns the desktop, NOT a broken/offline MCP, even when wrapped in INVALID_ARGUMENT. Wait the indicated seconds plus a small margin and retry once without intervening with mouse or keyboard; never bypass pause/end or physical input. generation is the ownership version. Call tool=list_tools to discover operations and schemas; execute the discovered tool with arguments. Inspect before acting and confirm consequential actions.",
                 inputSchema: {
@@ -1430,12 +1450,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         const filteredTools = allTools.filter(tool => shouldIncludeTool(tool.name));
         const chromeTools = await listChromeTools();
         const windowsTools = await listWindowsTools();
+        const freefallTools = await listFreefallTools();
         const powershellTools = await listPowerShellTools().catch(() => []);
 
         // logToStderr('debug', `Returning ${filteredTools.length + chromeTools.length} tools for client: ${currentClient?.name || 'unknown'}`);
 
         return {
-            tools: [...filteredTools, ...chromeTools, ...windowsTools, ...powershellTools],
+            tools: [...filteredTools, ...chromeTools, ...windowsTools, ...freefallTools, ...powershellTools],
         };
     } catch (error) {
         logToStderr('error', `Error in list_tools request handler: ${error}`);
@@ -1564,6 +1585,26 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                     : `chrome_${requestedTool}`;
                 result = await callChromeTool(chromeName, childArgs);
             }
+        } else if (name === 'freefall_bridge') {
+            const proxyArgs = (args && typeof args === 'object') ? args as Record<string, unknown> : {};
+            const requestedTool = typeof proxyArgs.tool === 'string' ? proxyArgs.tool.trim() : '';
+            const childArgs = (proxyArgs.arguments && typeof proxyArgs.arguments === 'object' && !Array.isArray(proxyArgs.arguments))
+                ? proxyArgs.arguments as Record<string, unknown> : {};
+            if (requestedTool === 'status') {
+                result = { content: [{ type: 'text', text: JSON.stringify(getFreefallStatus()) }] };
+            } else if (requestedTool === 'list_tools') {
+                const tools = await listFreefallTools();
+                result = { content: [{ type: 'text', text: JSON.stringify(tools) }] };
+            } else if (!requestedTool) {
+                result = { isError: true, content: [{ type: 'text', text: 'freefall_bridge requires status, list_tools, or a Freefall tool name.' }] };
+            } else {
+                const available = await listFreefallTools();
+                if (!available.some(tool => tool.name === requestedTool)) {
+                    result = { isError: true, content: [{ type: 'text', text: `Unknown or unavailable Freefall tool: ${requestedTool}. Call status or list_tools first.` }] };
+                } else {
+                    result = await callFreefallTool(requestedTool, childArgs) as ServerResult;
+                }
+            }
         } else if (name === 'windows_mcp') {
             const proxyArgs = (args && typeof args === 'object') ? args as Record<string, unknown> : {};
             const requestedTool = typeof proxyArgs.tool === 'string' ? proxyArgs.tool.trim() : '';
@@ -1585,6 +1626,8 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
             }
         } else if (isPowerShellTool(name)) {
             result = await callPowerShellTool(name, args as Record<string, unknown> | undefined) as ServerResult;
+        } else if (isFreefallTool(name)) {
+            result = await callFreefallTool(name, args as Record<string, unknown> | undefined) as ServerResult;
         } else if (isWindowsTool(name)) {
             result = await callWindowsTool(name, args as Record<string, unknown> | undefined) as ServerResult;
         } else if (isChromeTool(name)) {
