@@ -57,7 +57,7 @@ function freefallInteractiveStatus() {
       return freefallBridgeChild ? 'STARTING' : 'STALE';
     }
     const state = String(value.state || 'UNKNOWN').toUpperCase();
-    return state === 'ONLINE' && value.toolsCount ? `ONLINE (${value.toolsCount})` : state;
+    return state === 'ONLINE' ? `ONLINE (${value.toolsCount ?? 0}) Q:${value.queueDepth ?? 0}${value.stopping ? ' STOP' : value.processing ? ' RUN' : ''}` : state;
   } catch {
     return freefallBridgeChild ? 'STARTING' : 'WAITING';
   }
@@ -427,7 +427,7 @@ function drawChrome(force = false) {
       : color(ansi.yellow, `HISTÓRICO · ${viewportTop + 1}/${Math.max(historyLines.length, 1)}`);
     process.stdout.write(
       '  ' + historyState +
-      color(ansi.dim, '   I chat   V voz   ↑↓/JK navegar   PgUp/PgDn página   Home topo   G/End live   D debug   Q sair')
+      color(ansi.dim, '   I chat   V voz   T falar   ↑↓/JK navegar   PgUp/PgDn página   Home topo   G/End live   D debug   Q sair')
     );
   }
 
@@ -638,7 +638,7 @@ function handleVoiceEvent(event) {
     voiceState = 'listening';
     voiceDetail = `${event.deviceName || 'microfone'} @ ${event.sampleRate || '?'}Hz`;
     drawChrome(true);
-    writeBody(color(ansi.green, ` voice pronta · diga "${voiceWakeWord} ..." `));
+    writeBody(color(ansi.green, event.once ? ' voice pronta · fale agora' : ` voice pronta · diga "${voiceWakeWord} ..." `));
     return;
   }
 
@@ -815,7 +815,7 @@ function startVoice(once = false) {
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
-        handleVoiceEvent(JSON.parse(line));
+        handleVoiceEvent({ ...JSON.parse(line), once });
       } catch {
         if (debug) writeBody(color(ansi.gray, ' [voice] ' + cleanAnsi(line)));
       }
@@ -907,6 +907,21 @@ function listVoiceDevices() {
 
 function handleLocalChatCommand(text) {
   const trimmed = String(text || '').trim();
+  if (/^\/freefall(?:\s+status)?$/i.test(trimmed)) {
+    try {
+      const status = JSON.parse(fs.readFileSync(freefallInteractiveStatusFile, 'utf8'));
+      writeBody(' FREEFALL · ' + freefallInteractiveStatus());
+      writeBody(`    Fila: ${status.queueDepth ?? 0} | Processando: ${status.processing ? 'sim' : 'não'} | Parando: ${status.stopping ? 'sim' : 'não'}`);
+      const recovered = Array.isArray(status.recoveredRequests) ? status.recoveredRequests : [];
+      writeBody(`    Recuperadas: ${recovered.length}`);
+      for (const item of recovered.slice(-10)) {
+        writeBody(`    ${fit(item.id, 40)} · ${fit(item.tool, 40)} · ${item.state === 'not_started' ? 'não iniciada' : 'resultado desconhecido'}`);
+      }
+    } catch {
+      writeBody(' Freefall: status indisponível.');
+    }
+    return true;
+  }
   if (!/^\/voice(?:\s|$)/i.test(trimmed)) return false;
 
   const parts = trimmed.split(/\s+/);
@@ -1618,6 +1633,11 @@ if (demo) {
         chatInputMode = true;
         chatInput = '';
         drawChrome(true);
+        return;
+      }
+      if (key.toLowerCase() === 't') {
+        if (!voiceChild) startVoice(true);
+        else printVoiceStatus();
         return;
       }
       if (key.toLowerCase() === 'v') {
