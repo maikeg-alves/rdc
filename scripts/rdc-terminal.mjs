@@ -671,6 +671,22 @@ function handleVoiceEvent(event) {
   }
 }
 
+function checkFreefallWatchdog() {
+  const active = freefallBridgeChild;
+  if (shuttingDown || !active?.pid || active.exitCode !== null) return;
+  if (Date.now() - freefallStartedAt < 45_000) return;
+  let healthy = false;
+  try {
+    const status = JSON.parse(fs.readFileSync(freefallInteractiveStatusFile, 'utf8'));
+    const age = Date.now() - Date.parse(status.updatedAt);
+    healthy = status.bridgePid === active.pid && Number.isFinite(age) && age >= 0 && age < 10_000;
+  } catch {}
+  if (healthy) return;
+  writeBody(color(ansi.yellow, ' freefall: heartbeat ausente; encerrando bridge para reconectar sem repetir comandos'));
+  killProcessTree(active.pid);
+  // The exit handler schedules reconnect only after the owned process exits.
+}
+
 function scheduleFreefallReconnect() {
   if (shuttingDown || !freefallInteractiveEnabled || freefallRetryTimer) return;
   if (Date.now() - freefallStartedAt > 60_000) freefallRetryAttempt = 0;
@@ -1671,7 +1687,10 @@ if (demo) {
   if (voiceRequested) startVoice();
 
   checkHealth();
-  const healthTimer = setInterval(checkHealth, 1000);
+  const healthTimer = setInterval(() => {
+    checkFreefallWatchdog();
+    checkHealth();
+  }, 1000);
   const eventTimer = setInterval(pollEvents, 120);
   const ackTimer = setInterval(pollTerminalAcks, 120);
   const replyTimer = setInterval(pollTerminalReplies, 120);
