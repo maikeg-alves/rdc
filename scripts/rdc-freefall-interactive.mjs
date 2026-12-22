@@ -28,6 +28,8 @@ const sessionDir = path.join(sessionsRoot, sessionId);
 const requestsPath = path.join(sessionDir, 'requests.jsonl');
 const responsesDir = path.join(sessionDir, 'responses');
 const toolsPath = path.join(sessionDir, 'tools.json');
+const journalPath = path.join(sessionDir, 'journal.jsonl');
+let recoveredRequests = [];
 
 let running = true;
 let requestOffset = 0;
@@ -50,6 +52,7 @@ function writeStatus(state, extra = {}) {
     queueDepth: pendingRequests.length,
     processing: drainingRequests,
     stopping: stoppingRequests,
+    recoveredRequests: recoveredRequests.slice(-100),
     toolsPath,
     requestsPath,
     responsesDir,
@@ -64,6 +67,30 @@ function safeResponsePath(id) {
     throw new Error('Invalid Freefall RPC request id.');
   }
   return path.join(responsesDir, id + '.json');
+}
+
+function journal(id, state, tool) {
+  fs.appendFileSync(journalPath, JSON.stringify({ id, state, tool, at: new Date().toISOString() }) + '\n');
+}
+
+function recoverPreviousRequests() {
+  const recovered = [];
+  for (const entry of fs.readdirSync(sessionsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === sessionId) continue;
+    const previous = path.join(sessionsRoot, entry.name);
+    const file = path.join(previous, 'journal.jsonl');
+    if (!fs.existsSync(file)) continue;
+    const states = new Map();
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      try { const record = JSON.parse(line); states.set(record.id, record); } catch {}
+    }
+    for (const record of states.values()) {
+      if (!/^[a-zA-Z0-9_-]{8,128}$/.test(record.id)) continue;
+      if (fs.existsSync(path.join(previous, 'responses', record.id + '.json'))) continue;
+      recovered.push({ sessionId: entry.name, id: record.id, tool: record.tool, state: record.state === 'queued' ? 'not_started' : 'unknown_outcome' });
+    }
+  }
+  return recovered;
 }
 
 function writeResponse(id, payload) {
@@ -95,6 +122,7 @@ async function handleRequest(request) {
     const argumentsValue = request.arguments && typeof request.arguments === 'object' && !Array.isArray(request.arguments)
       ? request.arguments
       : {};
+    journal(id, 'started', tool);
     const result = await client.callTool({ name: tool, arguments: argumentsValue });
     writeResponse(id, {
       ok: true,
@@ -174,6 +202,7 @@ async function pollRequests() {
       if (!request || !/^[a-zA-Z0-9_-]{8,128}$/.test(request.id ?? '')) continue;
       if (request.sessionId !== sessionId) continue;
       if (acceptedRequests.has(request.id) || fs.existsSync(safeResponsePath(request.id))) continue;
+      journal(request.id, 'queued', request.tool);
       acceptedRequests.add(request.id);
       const deadline = request.deadline ?? (Date.parse(request.createdAt) + 30_000);
       if (request.tool === 'freefall_stop' && request.sessionId === sessionId && Number.isFinite(deadline) && deadline > Date.now()) {
@@ -219,6 +248,7 @@ async function main() {
   }
 
   fs.mkdirSync(responsesDir, { recursive: true });
+  recoveredRequests = recoverPreviousRequests();
   fs.writeFileSync(requestsPath, '');
   writeStatus('starting');
 
