@@ -82,6 +82,11 @@ async function handleRequest(request) {
     }
     const tool = typeof request.tool === 'string' ? request.tool : '';
     if (!tool) throw new Error('Missing Freefall tool name.');
+    // Older RDC clients omit deadline; retain a bounded compatibility window.
+    const deadline = request.deadline ?? (Date.parse(request.createdAt) + 30_000);
+    if (!Number.isFinite(deadline) || deadline <= Date.now()) {
+      throw new Error('Freefall RPC expired before execution; no action was started.');
+    }
     const argumentsValue = request.arguments && typeof request.arguments === 'object' && !Array.isArray(request.arguments)
       ? request.arguments
       : {};

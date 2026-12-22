@@ -99,19 +99,20 @@ async function callInteractiveTool(
     const id = `rpc_${randomUUID().replace(/-/g, '')}`;
     const responsePath = path.join(responsesDir, `${id}.json`);
 
+    const configured = Number(process.env.RDC_FREEFALL_INTERACTIVE_TIMEOUT_MS || 30_000);
+    const timeoutMs = Number.isFinite(configured)
+        ? Math.min(120_000, Math.max(5_000, configured))
+        : 30_000;
+    const deadline = Date.now() + timeoutMs;
+
     fs.appendFileSync(requestsPath, JSON.stringify({
         id,
         sessionId,
         tool: name,
         arguments: args || {},
         createdAt: new Date().toISOString(),
+        deadline,
     }) + '\n', 'utf8');
-
-    const configured = Number(process.env.RDC_FREEFALL_INTERACTIVE_TIMEOUT_MS || 30_000);
-    const timeoutMs = Number.isFinite(configured)
-        ? Math.min(120_000, Math.max(5_000, configured))
-        : 30_000;
-    const deadline = Date.now() + timeoutMs;
 
     while (Date.now() < deadline) {
         try {
