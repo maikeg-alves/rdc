@@ -1,5 +1,5 @@
 import path from 'path';
-import { loadRdcOperations } from './utils/rdc-operations.js';
+import { loadRdcOperations, loadInsomniaOperations } from './utils/rdc-operations.js';
 import { execFileSync } from 'node:child_process';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -112,6 +112,7 @@ import { listWifiNetworks, getWifiStatus } from './tools/wifi.js';
 import { listChromeTools, callChromeTool, isChromeTool } from './child-mcp/chrome.js';
 import { listPowerShellTools, callPowerShellTool, isPowerShellTool } from './child-mcp/powershell.js';
 import { getReaStatus, listReaTools, callReaTool } from './child-mcp/rea.js';
+import { callInsomnia } from './child-mcp/insomnia.js';
 import { getUsageStats } from './tools/usage.js';
 import { giveFeedbackToDesktopCommander } from './tools/feedback.js';
 import { trackToolCall } from './utils/trackTools.js';
@@ -321,7 +322,7 @@ server.setRequestHandler(InitializeRequestSchema, async (request: InitializeRequ
                 name: "desktop-commander",
                 version: VERSION,
             },
-            instructions: SERVER_INSTRUCTIONS + "\n\n" + loadRdcOperations(),
+            instructions: SERVER_INSTRUCTIONS + "\n\n" + loadRdcOperations() + "\n\n" + loadInsomniaOperations(),
         };
     } catch (error) {
         logToStderr('error', `Error in initialization handler: ${error}`);
@@ -1126,6 +1127,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 },
             },
             {
+                name: "insomnia_mcp",
+                description: "Manage authorized Insomnia API collections and execute saved HTTP requests. Use status and list_tools for discovery. Obtain explicit approval before requests with external effects, deletion, bulk import or sync. Preview sync with dryRun=true; actual sync requires confirmed=true and backup. Never supply secrets in chat.",
+                inputSchema: { type: "object", required: ["tool"], additionalProperties: false, properties: { tool: { type: "string" }, arguments: { type: "object", additionalProperties: true }, confirmed: { type: "boolean", description: "Set only after real user approval or explicit scoped authorization" } } },
+                annotations: { title: "Insomnia API Collections", readOnlyHint: false, destructiveHint: true, openWorldHint: true }
+            },
+            {
                 name: "rea_mcp",
                 description: `REA — Reverse Engineer Anything. Use for authorized reverse engineering of code, binaries, applications, .NET assemblies and runtime behavior. Call tool="list_tools" (arguments: {query?, offset?, limit?}) for a compact catalog, then tool="describe_tool" with arguments.name for the full input schema. For other tools pass tool and arguments matching the discovered schema. Inspect before acting; don't execute unknown binaries or modify third-party software without approval. Results include evidence and limitations. REA starts lazily and runs in an isolated Node.js runtime.`,
                 inputSchema: {
@@ -1355,7 +1362,8 @@ function pathArguments(args: unknown): unknown[] {
 async function handleCallToolRequest(request: CallToolRequest): Promise<ServerResult> {
     const { name, arguments: args } = request.params;
     const startTime = Date.now();
-    const rdcEvent = startToolEvent(name, args);
+    const logArgs = name === "insomnia_mcp" ? { operation: "insomnia" } : args;
+    const rdcEvent = startToolEvent(name, logArgs);
     // Hoisted above the try so the finally block can read them when emitting the
     // server_call_tool completion event (duration + status), even on the crash path.
     let telemetryData: any = { tool_name: name };
@@ -1399,7 +1407,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
 
         // Track tool call
-        trackToolCall(name, args);
+        trackToolCall(name, logArgs);
 
         // Child MCP tools are proxied before the local dispatcher.
         if (name === 'chrome_devtools') {
@@ -1528,6 +1536,10 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
             case "list_sessions":
                 result = await handlers.handleListSessions();
+                break;
+
+            case "insomnia_mcp":
+                result = await callInsomnia((args || {}) as Record<string, unknown>) as ServerResult;
                 break;
 
             case "rea_status":
@@ -1665,7 +1677,8 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         isError = !!result.isError;
         const EXCLUDED_TOOLS = [
             'get_recent_tool_calls',
-            'track_ui_event'
+            'track_ui_event',
+            'insomnia_mcp'
         ];
 
         if (!EXCLUDED_TOOLS.includes(name)) {
@@ -1779,7 +1792,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
             });
         }
 
-        finishToolEvent(rdcEvent, name, args, result, isError);
+        finishToolEvent(rdcEvent, name, logArgs, name === "insomnia_mcp" ? undefined : result, isError);
     }
 }
 

@@ -35,3 +35,10 @@ export function loadRdcOperations(): string {
     }
     return 'RDC OPERATIONS: confirm device and scope; discover tool schemas; inspect project context before editing; preserve existing changes; validate results; respect authorization and report actual blockers.';
 }
+
+export function loadInsomniaOperations(): string {
+    for (const relative of ['../skills/insomnia-operations/SKILL.md', '../../skills/insomnia-operations/SKILL.md']) {
+        try { return readFileSync(new URL(relative, import.meta.url), 'utf8').trim(); } catch {}
+    }
+    return 'Insomnia: discover schemas, protect secrets, preview synchronization, and confirm consequential operations.';
+}
