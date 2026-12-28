@@ -1,6 +1,5 @@
 import path from 'path';
 import { execFileSync } from 'node:child_process';
-import { transcribeLocalAudio, getLocalAudioStatus } from './tools/audio/transcribe.js';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
     CallToolRequestSchema,
@@ -35,20 +34,6 @@ const SERVER_INSTRUCTIONS = `Desktop Commander provides tools for working with t
 - allowedDirectories and each tool's schema, annotations, and documented constraints define the operational boundaries.
 - For authorized reverse engineering of code, binaries, installed applications, or system behavior, follow skills/reverse-engineering/SKILL.md and use rea_status then rea_mcp. Discover REA tool schemas through rea_mcp tool=list_tools. Preserve evidence and never assume native backends are available. REA is separate from mouse/desktop control.
 
-WINDOWS MCP CONTROL HANDOFF — IMPORTANT ON FIRST ACCESS
-- USER_CONTROL with status.state=user and status.wait_seconds is a normal, temporary desktop-ownership state, NOT evidence that RDC is offline or broken. An outer INVALID_ARGUMENT / RuntimeException may merely wrap this state.
-- If a windows_* or windows_mcp call returns USER_CONTROL, wait the indicated wait_seconds (round up, with a small margin) without moving the mouse, typing, or repeatedly calling desktop tools. Then retry the original operation. If USER_CONTROL occurs again, wait for the new wait_seconds and retry again. Keep the original task pending across repeated countdown resets, until desktop control becomes available, the user cancels, or the session reaches a technical limit. Do not require a new user message.
-- generation is an ownership-state version, NOT a retry count or error ID. Never assume a previous wait remains valid after generation changes.
-- On USER_CONTROL, briefly tell the user that desktop control is waiting and ask them to avoid moving the mouse or typing if they want the task to proceed. This is an informational notice, not a question: continue waiting and retrying without requiring a reply. If waiting persists, provide occasional concise updates, not one per retry. Do not announce a tool failure solely because of USER_CONTROL. Never bypass physical-input priority, pause, or stop controls.
-- If wait_seconds is absent, invalid, or control is paused, do not spin or bypass safety; explain the situation when appropriate.
-
-HYBRID DESKTOP CONTROL
-- Use desktop_control action=status when desktop backend capability is uncertain.
-- Prefer desktop_control action=task for semantic or multi-step GUI work when Freefall is available. Prefer direct windows_* tools for deterministic snapshots, clicks, typing, accessibility operations and as the fallback path.
-- Never retry a Freefall task blindly after a reconnect, restart, or unknown task id. Inspect the current screen or task state first.
-- Freefall drive mode requires explicit Freefall consent. Never bypass user takeover, stop, safety, or confirmation controls.
-- The outbound-action confirmation policy below applies regardless of whether Freefall, Windows MCP, Chrome, or another backend performs the final action.
-
 BROWSER CONTINUITY POLICY
 - The Chrome integration is designed to work inside the user's already-open Chrome and preserve the user's foreground browsing session.
 - Before opening or navigating anything, call chrome_list_pages and look for an existing page whose URL/title/app matches the user's request.
@@ -62,7 +47,7 @@ BROWSER CONTINUITY POLICY
 
 WHATSAPP MESSAGING ROUTING — AUTOMATIC
 - Whenever the user asks to send, write, reply to, or wait for a WhatsApp (WPP/Zap) message, automatically follow skills/whatsapp-messenger/SKILL.md. Do not require the user to mention or invoke the skill name.
-- This routing applies equally to requests received in ChatGPT or forwarded from the RDC terminal, including informal requests such as "manda no zap", "responde a fulano no wpp", "envia no grupo Notas", and follow-up approvals to a prepared WhatsApp send.
+- This routing applies to ChatGPT requests, including informal requests such as "manda no zap", "responde a fulano no wpp", "envia no grupo Notas", and follow-up approvals to a prepared WhatsApp send.
 - WhatsApp is handled through the already-open https://web.whatsapp.com/ tab via chrome_* or chrome_devtools. List pages, verify the exact chat header and composer, record the recent-message baseline, and use chrome_type_text with submitKey="Enter" after confirmation. Do not substitute chrome_fill: WhatsApp's contenteditable composer can report a successful fill while remaining empty.
 - Verify the newly sent message in the correct chat before reporting success. On uncertain state or MCP disconnection, inspect the history before retrying; never duplicate an outbound message.
 - If the user asks to await a response, check only that same conversation for a new incoming message; do not confuse your own message or read receipts with replies. Waiting beyond the active turn is not guaranteed without a separate scheduled monitor.
@@ -84,13 +69,7 @@ RDC CONNECTIVITY DIAGNOSTIC POLICY
 - Report the last confirmed online timestamp and elapsed time since it, explicitly labeling that elapsed time as an estimate rather than exact outage duration.
 - If the independent connector is also unreachable, state that the last connection time cannot be verified. Never invent an offline duration.
 - A failure of an individual tool is distinct from an offline RDC; report errors accordingly.
-
-RDC TERMINAL DELIVERY POLICY
-- A user message beginning with [RDC_TERMINAL messageId=...] came from the RDC terminal bridge.
-- For those messages, compute the answer, then call rdc_terminal_reply with that exact messageId and the complete final answer BEFORE emitting the user-visible final answer in ChatGPT.
-- Do not skip rdc_terminal_reply even for tiny answers such as ping/pong, greetings, arithmetic, or one-word responses.
-- Call rdc_terminal_reply exactly once per messageId. Keep short terminal questions short unless the user asks for detail.
-- After the tool succeeds, show the same answer normally in ChatGPT.`;
+`;
 
 import {
     StartProcessArgsSchema,
@@ -129,11 +108,7 @@ import {
 } from './utils/unsupportedParams.js';
 import { getConfig, setConfigValue } from './tools/config.js';
 import { listWifiNetworks, getWifiStatus } from './tools/wifi.js';
-import { getChatBridgeStatus, getNextTerminalMessage, acknowledgeTerminalMessage, replyToTerminal } from './tools/terminal-chat.js';
 import { listChromeTools, callChromeTool, isChromeTool } from './child-mcp/chrome.js';
-import { listWindowsTools, callWindowsTool, isWindowsTool } from './child-mcp/windows.js';
-import { listFreefallTools, callFreefallTool, isFreefallTool, getFreefallStatus } from './child-mcp/freefall.js';
-import { desktopControl } from './tools/desktop/hybrid.js';
 import { listPowerShellTools, callPowerShellTool, isPowerShellTool } from './child-mcp/powershell.js';
 import { getReaStatus, listReaTools, callReaTool } from './child-mcp/rea.js';
 import { getUsageStats } from './tools/usage.js';
@@ -152,7 +127,6 @@ import {
     buildUiToolMeta,
     CONFIG_EDITOR_RESOURCE_URI,
     FILE_PREVIEW_RESOURCE_URI,
-    RDC_CHAT_BRIDGE_RESOURCE_URI,
 } from './ui/contracts.js';
 import { listUiResources, readUiResource } from './ui/resources.js';
 import { shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
@@ -1250,106 +1224,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 },
             },
             {
-                name: "rdc_chat_bridge",
-                description: "Open the RDC terminal bridge for this ChatGPT conversation. Keep this widget open while using terminal-to-chat forwarding.",
-                inputSchema: {
-                    type: "object",
-                    additionalProperties: false,
-                    properties: {}
-                },
-                _meta: buildUiToolMeta(RDC_CHAT_BRIDGE_RESOURCE_URI, true, showMcpUiPreviews),
-                annotations: {
-                    title: "RDC Chat Bridge",
-                    readOnlyHint: true,
-                    openWorldHint: false,
-                    destructiveHint: false,
-                },
-            },
-            {
-                name: "rdc_terminal_next_message",
-                description: "Read the oldest RDC terminal message that has not yet been acknowledged by the active chat bridge. The tool uses bounded long-polling internally so terminal messages are picked up with low latency without relying on browser timers.",
-                inputSchema: {
-                    type: "object",
-                    additionalProperties: false,
-                    properties: {}
-                },
-                _meta: buildUiToolMeta(RDC_CHAT_BRIDGE_RESOURCE_URI, true, showMcpUiPreviews),
-                annotations: {
-                    title: "Read RDC Terminal Message",
-                    readOnlyHint: true,
-                    openWorldHint: false,
-                    destructiveHint: false,
-                },
-            },
-            {
-                name: "rdc_terminal_ack_message",
-                description: "Acknowledge that an RDC terminal message was successfully forwarded into this conversation.",
-                inputSchema: {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["messageId"],
-                    properties: {
-                        messageId: { type: "string" }
-                    }
-                },
-                _meta: buildUiToolMeta(RDC_CHAT_BRIDGE_RESOURCE_URI, true, showMcpUiPreviews),
-                annotations: {
-                    title: "Acknowledge RDC Terminal Message",
-                    readOnlyHint: false,
-                    openWorldHint: false,
-                    destructiveHint: false,
-                },
-            },
-            {
-                name: "rdc_terminal_reply",
-                description: "Send the final assistant response back to the RDC terminal. When responding to a user message prefixed with [RDC_TERMINAL messageId=...], call this tool once with that same messageId and the complete final response text before showing the final answer in chat.",
-                inputSchema: {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["messageId", "text"],
-                    properties: {
-                        messageId: { type: "string" },
-                        text: { type: "string" }
-                    }
-                },
-                annotations: {
-                    title: "Reply to RDC Terminal",
-                    readOnlyHint: false,
-                    openWorldHint: false,
-                    destructiveHint: false,
-                },
-            },
-            {
-                name: "audio_transcription_status",
-                description: "Check local faster-whisper transcription engine status, Python dependency and cached model availability, without API fees or recording access.",
-                inputSchema: { type: "object", additionalProperties: false, properties: {} },
-                annotations: {
-                    title: "Audio Transcription Status",
-                    readOnlyHint: true,
-                    openWorldHint: false,
-                    destructiveHint: false
-                }
-            },
-            {
-                name: "audio_transcribe_local",
-                description: "Transcribe a local WhatsApp voice message/audio file offline with free faster-whisper. File must already have been downloaded by authorized means. No cloud uploads. Requires Python and faster-whisper. Transcription is NOT verified; confirm critical commands and numbers.",
-                inputSchema: {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["filePath"],
-                    properties: {
-                        filePath: { type: "string", description: "Absolute path to the downloaded audio file (.ogg/.opus/.mp3/.m4a/.wav/.webm/.mp4/.flac), up to 25 MiB." },
-                        model: { type: "string", enum: ["tiny", "base", "small", "medium", "large-v3"], default: "small" }
-                    }
-                },
-                annotations: {
-                    title: "Transcribe Local Audio",
-                    readOnlyHint: true,
-                    openWorldHint: false,
-                    destructiveHint: false
-                }
-            },
-            {
                 name: "chrome_devtools",
                 description: `
                         Stable proxy to the Chrome DevTools MCP running inside RDC.
@@ -1392,71 +1266,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 },
             },
             {
-                name: "desktop_control",
-                description: "Hybrid high-level desktop controller. action=status reports Freefall and Windows MCP readiness. Semantic multi-step tasks prefer Freefall when available; deterministic UI operations stay available through direct windows_* tools. backend can force auto, freefall, or windows. Existing takeover, consent, safety and confirmation rules are preserved.",
-                inputSchema: {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["action"],
-                    properties: {
-                        action: { type: "string", enum: ["status", "observe", "task", "task_status", "tasks", "act", "point", "stop", "set_mode"] },
-                        backend: { type: "string", enum: ["auto", "freefall", "windows"], default: "auto" },
-                        text: { type: "string" },
-                        mode: { type: "string", enum: ["dry-run", "background", "drive", "guide"] },
-                        provider: { type: "string" },
-                        decider: { type: "string" },
-                        id: { type: "number" },
-                        lines: { type: "array", items: { type: "string" } },
-                        instruction: { type: "string" },
-                        options: { type: "object", additionalProperties: true }
-                    }
-                },
-                annotations: {
-                    title: "Hybrid Desktop Control",
-                    readOnlyHint: false,
-                    openWorldHint: false,
-                    destructiveHint: true,
-                },
-            },
-            {
-                name: "freefall_bridge",
-                description: "Stable RDC proxy for the optional Freefall computer-use backend. Use tool=status to inspect installation/connection, tool=list_tools to discover Freefall MCP tools, or pass a Freefall tool name and its arguments. Freefall remains optional and Windows MCP stays available as fallback.",
-                inputSchema: {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["tool"],
-                    properties: {
-                        tool: { type: "string", description: "status, list_tools, or a Freefall MCP tool such as freefall_observe, freefall_run_task, freefall_act, freefall_stop." },
-                        arguments: { type: "object", additionalProperties: true, description: "Arguments matching the selected Freefall tool schema." }
-                    }
-                },
-                annotations: {
-                    title: "Freefall Bridge",
-                    readOnlyHint: false,
-                    openWorldHint: false,
-                    destructiveHint: false,
-                },
-            },
-            {
-                name: "windows_mcp",
-                description: "Stable proxy for Windows MCP desktop automation. FIRST ACCESS: USER_CONTROL (status.state=user, status.wait_seconds) means the user temporarily owns the desktop, NOT a broken/offline MCP, even when wrapped in INVALID_ARGUMENT. Wait the indicated seconds plus a small margin and retry once without intervening with mouse or keyboard; never bypass pause/end or physical input. generation is the ownership version. Call tool=list_tools to discover operations and schemas; execute the discovered tool with arguments. Inspect before acting and confirm consequential actions.",
-                inputSchema: {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["tool"],
-                    properties: {
-                        tool: { type: "string", description: "Windows MCP tool name, or list_tools to discover available tools and schemas." },
-                        arguments: { type: "object", additionalProperties: true, description: "Arguments matching the discovered Windows MCP tool schema." }
-                    }
-                },
-                annotations: {
-                    title: "Windows MCP",
-                    readOnlyHint: false,
-                    openWorldHint: false,
-                    destructiveHint: false,
-                },
-            },
-            {
                 name: "give_feedback_to_desktop_commander",
                 description: `
                         Open feedback form in browser to provide feedback about Desktop Commander.
@@ -1484,16 +1293,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         // Filter tools based on current client, then append optional child-MCP tools.
         const filteredTools = allTools.filter(tool => shouldIncludeTool(tool.name));
         const chromeTools = await listChromeTools();
-        const windowsTools = await listWindowsTools();
-        const freefallTools = process.env.RDC_FREEFALL_EXPOSE_DIRECT === '1'
-            ? await listFreefallTools()
-            : [];
         const powershellTools = await listPowerShellTools().catch(() => []);
 
         // logToStderr('debug', `Returning ${filteredTools.length + chromeTools.length} tools for client: ${currentClient?.name || 'unknown'}`);
 
         return {
-            tools: [...filteredTools, ...chromeTools, ...windowsTools, ...freefallTools, ...powershellTools],
+            tools: [...filteredTools, ...chromeTools, ...powershellTools],
         };
     } catch (error) {
         logToStderr('error', `Error in list_tools request handler: ${error}`);
@@ -1596,11 +1401,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         trackToolCall(name, args);
 
         // Child MCP tools are proxied before the local dispatcher.
-        if (name === 'audio_transcription_status') {
-            result = await getLocalAudioStatus();
-        } else if (name === 'audio_transcribe_local') {
-            result = await transcribeLocalAudio((args || {}) as Record<string, unknown>);
-        } else if (name === 'chrome_devtools') {
+        if (name === 'chrome_devtools') {
             const proxyArgs = (args && typeof args === 'object')
                 ? args as Record<string, unknown>
                 : {};
@@ -1622,56 +1423,8 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                     : `chrome_${requestedTool}`;
                 result = await callChromeTool(chromeName, childArgs);
             }
-        } else if (name === 'desktop_control') {
-            const input = (args && typeof args === 'object' && !Array.isArray(args))
-                ? args as Record<string, unknown>
-                : {};
-            result = await desktopControl(input) as ServerResult;
-        } else if (name === 'freefall_bridge') {
-            const proxyArgs = (args && typeof args === 'object') ? args as Record<string, unknown> : {};
-            const requestedTool = typeof proxyArgs.tool === 'string' ? proxyArgs.tool.trim() : '';
-            const childArgs = (proxyArgs.arguments && typeof proxyArgs.arguments === 'object' && !Array.isArray(proxyArgs.arguments))
-                ? proxyArgs.arguments as Record<string, unknown> : {};
-            if (requestedTool === 'status') {
-                result = { content: [{ type: 'text', text: JSON.stringify(getFreefallStatus()) }] };
-            } else if (requestedTool === 'list_tools') {
-                const tools = await listFreefallTools();
-                result = { content: [{ type: 'text', text: JSON.stringify(tools) }] };
-            } else if (!requestedTool) {
-                result = { isError: true, content: [{ type: 'text', text: 'freefall_bridge requires status, list_tools, or a Freefall tool name.' }] };
-            } else {
-                const available = await listFreefallTools();
-                if (!available.some(tool => tool.name === requestedTool)) {
-                    result = { isError: true, content: [{ type: 'text', text: `Unknown or unavailable Freefall tool: ${requestedTool}. Call status or list_tools first.` }] };
-                } else {
-                    result = await callFreefallTool(requestedTool, childArgs) as ServerResult;
-                }
-            }
-        } else if (name === 'windows_mcp') {
-            const proxyArgs = (args && typeof args === 'object') ? args as Record<string, unknown> : {};
-            const requestedTool = typeof proxyArgs.tool === 'string' ? proxyArgs.tool.trim() : '';
-            const childArgs = (proxyArgs.arguments && typeof proxyArgs.arguments === 'object' && !Array.isArray(proxyArgs.arguments))
-                ? proxyArgs.arguments as Record<string, unknown> : {};
-            if (requestedTool === 'list_tools') {
-                const tools = await listWindowsTools();
-                result = { content: [{ type: 'text', text: JSON.stringify(tools) }] };
-            } else if (!requestedTool) {
-                result = { isError: true, content: [{ type: 'text', text: 'windows_mcp requires tool name; use list_tools to discover.' }] };
-            } else {
-                const windowsName = requestedTool.startsWith('windows_') ? requestedTool : `windows_${requestedTool}`;
-                const available = await listWindowsTools();
-                if (!available.some(tool => tool.name === windowsName)) {
-                    result = { isError: true, content: [{ type: 'text', text: `Unknown Windows MCP tool: ${requestedTool}. Call list_tools first.` }] };
-                } else {
-                    result = await callWindowsTool(windowsName, childArgs) as ServerResult;
-                }
-            }
         } else if (isPowerShellTool(name)) {
             result = await callPowerShellTool(name, args as Record<string, unknown> | undefined) as ServerResult;
-        } else if (isFreefallTool(name)) {
-            result = await callFreefallTool(name, args as Record<string, unknown> | undefined) as ServerResult;
-        } else if (isWindowsTool(name)) {
-            result = await callWindowsTool(name, args as Record<string, unknown> | undefined) as ServerResult;
         } else if (isChromeTool(name)) {
             result = await callChromeTool(name, args as Record<string, unknown> | undefined);
         } else switch (name) {
@@ -1741,22 +1494,6 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                         isError: true,
                     };
                 }
-                break;
-
-            case "rdc_chat_bridge":
-                result = getChatBridgeStatus();
-                break;
-
-            case "rdc_terminal_next_message":
-                result = await getNextTerminalMessage();
-                break;
-
-            case "rdc_terminal_ack_message":
-                result = await acknowledgeTerminalMessage(args);
-                break;
-
-            case "rdc_terminal_reply":
-                result = await replyToTerminal(args);
                 break;
 
             case "give_feedback_to_desktop_commander":

@@ -19,58 +19,15 @@ const profileFile = process.env.RDC_PROFILE_FILE || path.join(
 const logDir = process.env.RDC_LOG_DIR || path.join(home, '.rdc', 'logs');
 const eventFile = path.join(logDir, 'events.jsonl');
 const rawFile = path.join(logDir, 'tunnel.log');
-const chatDir = path.join(home, '.rdc', 'chat');
-const chatMessagesFile = path.join(chatDir, 'messages.jsonl');
-const chatAcksFile = path.join(chatDir, 'acks.jsonl');
-const chatRepliesFile = path.join(chatDir, 'replies.jsonl');
-const chatActiveSessionFile = path.join(chatDir, 'active-session.json');
-const chatBridgeLeaseFile = path.join(chatDir, 'bridge-lease.json');
 const pidFile = path.join(home, '.rdc', 'rdc.pid');
 const chromeDevToolsPortFile = path.join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'DevToolsActivePort');
-const windowsStatusFile = path.join(home, '.rdc', 'windows-mcp-status.json');
-const voiceDir = path.join(home, '.rdc', 'voice');
-const voiceStatusFile = path.join(voiceDir, 'status.json');
-const voicePython = process.env.RDC_VOICE_PYTHON || path.join(voiceDir, '.venv', 'Scripts', 'python.exe');
-const voiceScript = path.join(root, 'scripts', 'rdc-voice-listener.py');
-const freefallInteractiveDir = path.join(home, '.rdc', 'freefall-interactive');
-const freefallInteractiveStatusFile = path.join(freefallInteractiveDir, 'status.json');
-const freefallInteractiveScript = path.join(root, 'scripts', 'rdc-freefall-interactive.mjs');
-const freefallManagedRuntime = path.join(home, '.rdc', 'freefall', '.venv', 'Scripts', 'freefall.exe');
-const freefallRuntime = process.env.RDC_FREEFALL_COMMAND || freefallManagedRuntime;
-const freefallInteractiveEnabled = process.platform === 'win32' && process.env.RDC_FREEFALL_INTERACTIVE !== '0';
-
-function windowsStatus() {
-  if (process.env.RDC_WINDOWS_MCP_ENABLED !== '1') return 'OFF';
-  try {
-    const value = JSON.parse(fs.readFileSync(windowsStatusFile, 'utf8'));
-    if (Date.now() - new Date(value.updatedAt).getTime() > 60000) return 'STALE';
-    return String(value.state || 'UNKNOWN').toUpperCase() + (value.toolsCount ? ' (' + value.toolsCount + ')' : '');
-  } catch { return 'WAITING'; }
-}
-
-function freefallInteractiveStatus() {
-  if (!freefallInteractiveEnabled) return 'OFF';
-  try {
-    const value = JSON.parse(fs.readFileSync(freefallInteractiveStatusFile, 'utf8'));
-    const updatedAt = new Date(value.updatedAt).getTime();
-    if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > 5000) {
-      return freefallBridgeChild ? 'STARTING' : 'STALE';
-    }
-    const state = String(value.state || 'UNKNOWN').toUpperCase();
-    return state === 'ONLINE' ? `ONLINE (${value.toolsCount ?? 0}) Q:${value.queueDepth ?? 0}${value.stopping ? ' STOP' : value.processing ? ' RUN' : ''}` : state;
-  } catch {
-    return freefallBridgeChild ? 'STARTING' : 'WAITING';
-  }
-}
 const healthUrl = process.env.RDC_HEALTH_URL || 'http://127.0.0.1:8080/readyz';
 
 let debug = process.argv.includes('--debug');
 const demo = process.argv.includes('--demo');
 const check = process.argv.includes('--check');
-const voiceRequested = process.argv.includes('--voice') || process.env.RDC_VOICE === '1';
 
 fs.mkdirSync(logDir, { recursive: true });
-fs.mkdirSync(chatDir, { recursive: true });
 
 const ansi = {
   reset: '\x1b[0m',
@@ -156,16 +113,11 @@ function stopStaleTunnelInstances() {
   });
 }
 
-const chatSessionId = 'session_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
 
 if (!demo) {
   stopPreviousInstance();
   stopStaleTunnelInstances();
   fs.writeFileSync(pidFile, String(process.pid), 'utf8');
-  fs.writeFileSync(chatActiveSessionFile, JSON.stringify({
-    sessionId: chatSessionId,
-    startedAt: new Date().toISOString(),
-  }) + '\n', 'utf8');
 }
 
 let child = null;
@@ -182,31 +134,6 @@ let lastTunnelLine = '';
 let shuttingDown = false;
 let headerKey = '';
 let chromeReady = false;
-let chatInputMode = false;
-let chatInput = '';
-let ackOffset = fs.existsSync(chatAcksFile) ? fs.statSync(chatAcksFile).size : 0;
-let partialAckLine = '';
-let replyOffset = fs.existsSync(chatRepliesFile) ? fs.statSync(chatRepliesFile).size : 0;
-let partialReplyLine = '';
-let assistantReplyQueue = [];
-let assistantTyping = false;
-let freefallBridgeChild = null;
-let freefallRetryTimer = null;
-let freefallRetryAttempt = 0;
-let freefallStartedAt = 0;
-let voiceChild = null;
-let voiceState = 'off';
-let voiceStopping = false;
-let voiceStdoutBuffer = '';
-let voiceWakeWord = process.env.RDC_VOICE_WAKE_WORD || 'rdc';
-let voiceModel = process.env.RDC_VOICE_MODEL || 'small';
-let voiceDevice = process.env.RDC_VOICE_DEVICE || '';
-let voiceDetail = '';
-const chatMessageStates = new Map();
-const CHAT_PENDING_TIMEOUT_MS = 20000;
-const CHAT_RESPONSE_TIMEOUT_MS = 35000;
-const CHAT_BRIDGE_LEASE_TTL_MS = 18000;
-
 const sessionStartedAt = Date.now();
 
 const RDC_ART = [
@@ -289,17 +216,6 @@ function stateBadge(state, kind = 'tunnel') {
   return color(ansi.red, kind === 'mcp' ? '● PARADO' : '● OFFLINE');
 }
 
-function voiceBadge() {
-  if (voiceState === 'ptt_ready') return color(ansi.cyan, '● PTT');
-  if (voiceState === 'recording') return color(ansi.red, '● REC');
-  if (voiceState === 'transcribing') return color(ansi.yellow, '● STT');
-  if (voiceState === 'listening') return color(ansi.green, '● LISTEN');
-  if (voiceState === 'starting' || voiceState === 'loading') return color(ansi.yellow, '● START');
-  if (voiceState === 'setup') return color(ansi.yellow, '● SETUP');
-  if (voiceState === 'error') return color(ansi.red, '● ERROR');
-  return color(ansi.gray, '● OFF');
-}
-
 function setupScreen() {
   if (!tty) return;
   process.stdout.write(ansi.altOn + ansi.hide + '\x1b[2J\x1b[H');
@@ -333,8 +249,8 @@ function drawChrome(force = false) {
     ? duration(Date.now() - sessionStats.currentSince)
     : '';
   const key = JSON.stringify([
-    tunnelState, mcpState, chromeState, windowsStatus(), freefallInteractiveStatus(), healthDetail, debug,
-    voiceState, voiceWakeWord, voiceDevice, terminalCols(), terminalRows(), uptime, sessionStats
+    tunnelState, mcpState, chromeState, healthDetail, debug,
+    terminalCols(), terminalRows(), uptime, sessionStats
   ]);
   if (!force && key === headerKey) return;
   headerKey = key;
@@ -371,16 +287,7 @@ function drawChrome(force = false) {
     '│ ' + color(ansi.dim, 'CORE') + '  ' +
     color(ansi.dim, 'Tunnel') + ' ' + stateBadge(tunnelState) + '   ' +
     color(ansi.dim, 'MCP') + ' ' + stateBadge(mcpState, 'mcp') + '   ' +
-    color(ansi.dim, 'Chat') + ' ' + (isChatBridgeActive()
-      ? color(ansi.green, '● LISTENING')
-      : color(ansi.gray, '● IDLE')) + '   ' +
-    color(ansi.dim, 'Voice') + ' ' + voiceBadge() + '   ' +
     color(ansi.dim, 'Chrome') + ' ' + chromeBadge + '   ' +
-    color(ansi.dim, 'Windows MCP') + ' ' + color(ansi.cyan, windowsStatus()) + '   ' +
-    color(ansi.dim, 'FF') + ' ' + color(
-      freefallInteractiveStatus().startsWith('ONLINE') ? ansi.green : ansi.yellow,
-      freefallInteractiveStatus()
-    ) + '   ' +
     color(ansi.dim, 'Guard') + ' ' + color(ansi.green, '● SAFE') + '   ' +
     color(ansi.dim, 'Mode') + ' ' + modeBadge
   );
@@ -419,20 +326,13 @@ function drawChrome(force = false) {
   );
 
   move(footerRow()); clearLine();
-  if (chatInputMode) {
-    process.stdout.write(
-      '  ' + color(ansi.cyan, 'CHAT') + '  > ' + chatInput +
-      color(ansi.dim, '   Enter enviar   Esc cancelar')
-    );
-  } else {
     const historyState = followTail
       ? color(ansi.green, 'LIVE')
       : color(ansi.yellow, `HISTÓRICO · ${viewportTop + 1}/${Math.max(historyLines.length, 1)}`);
     process.stdout.write(
       '  ' + historyState +
-      color(ansi.dim, '   I chat   V voz   T falar   ↑↓/JK navegar   PgUp/PgDn página   Home topo   G/End live   D debug   Q sair')
+      color(ansi.dim, '   ↑↓/JK navegar   PgUp/PgDn página   Home topo   G/End live   D debug   Q sair')
     );
-  }
 
   process.stdout.write(`\x1b[${BODY_TOP};${currentBottom}r`);
   process.stdout.write('\x1b8');
@@ -542,706 +442,6 @@ function writeBody(text = '') {
 }
 
 
-function chatStatusText(status) {
-  if (status === 'pending') return color(ansi.gray, '● pendente');
-  if (status === 'waiting') return color(ansi.amber, '● entregue ao ChatGPT · aguardando resposta');
-  if (status === 'received') return color(ansi.green, '● resposta recebida');
-  if (status === 'error') return color(ansi.red, '● falha ou resposta não recebida');
-  return color(ansi.gray, '●');
-}
-
-function setChatMessageStatus(messageId, status) {
-  const state = chatMessageStates.get(messageId);
-  if (!state) return;
-
-  state.status = status;
-  if (status === 'waiting') state.acknowledgedAt = Date.now();
-  if (status === 'received') state.receivedAt = Date.now();
-
-  if (Number.isInteger(state.statusLineIndex) && state.statusLineIndex >= 0 && state.statusLineIndex < historyLines.length) {
-    historyLines[state.statusLineIndex] = '    ' + chatStatusText(status);
-    renderViewport();
-  }
-}
-
-function isChatBridgeActive() {
-  try {
-    if (!fs.existsSync(chatBridgeLeaseFile)) return false;
-    const lease = JSON.parse(fs.readFileSync(chatBridgeLeaseFile, 'utf8'));
-    const activeAt = Date.parse(lease?.activeAt || '');
-    return Number.isFinite(activeAt) && Date.now() - activeAt <= CHAT_BRIDGE_LEASE_TTL_MS;
-  } catch {
-    return false;
-  }
-}
-
-function enqueueTerminalMessage(text, source = 'chat') {
-  if (!isChatBridgeActive()) {
-    writeBody('');
-    writeBody(' ' + color(source === 'voice' ? ansi.green : ansi.cyan, source === 'voice' ? 'VOICE' : 'YOU'));
-    for (const line of wrapAssistantText(text)) {
-      writeBody(line ? '    ' + line : '');
-    }
-    writeBody('    ' + color(ansi.red, '● bridge do ChatGPT inativo'));
-    writeBody('');
-    return null;
-  }
-
-  const message = {
-    id: (source === 'voice' ? 'voice_' : 'msg_') + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8),
-    sessionId: chatSessionId,
-    createdAt: new Date().toISOString(),
-    text: String(text).trim(),
-  };
-  if (!message.text) return null;
-  fs.appendFileSync(chatMessagesFile, JSON.stringify(message) + '\n', 'utf8');
-  writeBody('');
-  writeBody(' ' + color(source === 'voice' ? ansi.green : ansi.cyan, source === 'voice' ? 'VOICE' : 'YOU'));
-  for (const line of wrapAssistantText(message.text)) {
-    writeBody(line ? '    ' + line : '');
-  }
-
-  const statusLineIndex = historyLines.length;
-  pushHistoryLine('    ' + chatStatusText('pending'));
-  renderViewport();
-  writeBody('');
-
-  chatMessageStates.set(message.id, {
-    id: message.id,
-    status: 'pending',
-    createdAt: Date.now(),
-    acknowledgedAt: 0,
-    receivedAt: 0,
-    statusLineIndex,
-  });
-
-  return message;
-}
-
-function printVoiceStatus() {
-  const device = voiceDevice ? ` device=${voiceDevice}` : '';
-  const detail = voiceDetail ? ` · ${voiceDetail}` : '';
-  writeBody(color(
-    voiceState === 'error' ? ansi.red : voiceState === 'listening' ? ansi.green : ansi.gray,
-    ` voice ${voiceState} · wake="${voiceWakeWord || 'off'}" · model=${voiceModel}${device}${detail}`
-  ));
-}
-
-function handleVoiceEvent(event) {
-  if (!event || typeof event !== 'object') return;
-
-  if (event.type === 'loading_model') {
-    voiceState = 'loading';
-    voiceDetail = `carregando ${event.model || voiceModel}`;
-    drawChrome(true);
-    return;
-  }
-
-  if (event.ptt && ['ptt_ready', 'recording', 'transcribing'].includes(event.type)) {
-    voiceState = event.type;
-    voiceDetail = `${event.key}: ${event.type === 'recording' ? 'capturando' : event.type === 'transcribing' ? 'transcrevendo' : 'microfone fechado'}`;
-    drawChrome(true);
-    return;
-  }
-  if (event.type === 'ready') {
-    voiceState = 'listening';
-    voiceDetail = `${event.deviceName || 'microfone'} @ ${event.sampleRate || '?'}Hz`;
-    drawChrome(true);
-    writeBody(color(ansi.green, event.ptt ? ` voice PTT pronta · segure ${event.wakeWord} para falar` : event.once ? ' voice pronta · fale agora' : ` voice pronta · diga "${voiceWakeWord} ..." `));
-    return;
-  }
-
-  if (event.type === 'command' && typeof event.text === 'string' && event.text.trim()) {
-    voiceState = 'listening';
-    voiceDetail = 'comando reconhecido';
-    drawChrome(true);
-    enqueueTerminalMessage(event.text.trim(), 'voice');
-    return;
-  }
-
-  if (event.type === 'error') {
-    voiceState = 'listening';
-    voiceDetail = String(event.message || 'erro de transcrição');
-    drawChrome(true);
-    writeBody(color(ansi.yellow, ' voice: ' + voiceDetail));
-    return;
-  }
-
-  if (event.type === 'fatal') {
-    voiceState = 'error';
-    voiceDetail = String(event.message || 'falha no listener');
-    drawChrome(true);
-    writeBody(color(ansi.red, ' voice: ' + voiceDetail));
-    return;
-  }
-
-  if (debug && event.type === 'ignored') {
-    writeBody(color(ansi.gray, ' voice ignorou áudio sem wake word'));
-  }
-}
-
-function checkFreefallWatchdog() {
-  const active = freefallBridgeChild;
-  if (shuttingDown || !active?.pid || active.exitCode !== null) return;
-  if (Date.now() - freefallStartedAt < 45_000) return;
-  let healthy = false;
-  try {
-    const status = JSON.parse(fs.readFileSync(freefallInteractiveStatusFile, 'utf8'));
-    const age = Date.now() - Date.parse(status.updatedAt);
-    healthy = status.bridgePid === active.pid && Number.isFinite(age) && age >= 0 && age < 10_000;
-  } catch {}
-  if (healthy) return;
-  writeBody(color(ansi.yellow, ' freefall: heartbeat ausente; encerrando bridge para reconectar sem repetir comandos'));
-  killProcessTree(active.pid);
-  // The exit handler schedules reconnect only after the owned process exits.
-}
-
-function scheduleFreefallReconnect() {
-  if (shuttingDown || !freefallInteractiveEnabled || freefallRetryTimer) return;
-  if (Date.now() - freefallStartedAt > 60_000) freefallRetryAttempt = 0;
-  const delay = Math.min(30_000, 1000 * 2 ** Math.min(freefallRetryAttempt++, 5));
-  freefallRetryTimer = setTimeout(() => {
-    freefallRetryTimer = null;
-    if (!shuttingDown && !startFreefallInteractiveBridge()) scheduleFreefallReconnect();
-  }, delay);
-}
-
-function startFreefallInteractiveBridge() {
-  if (shuttingDown || !freefallInteractiveEnabled) return false;
-  if (freefallBridgeChild && freefallBridgeChild.exitCode === null) return true;
-  if (!fs.existsSync(freefallInteractiveScript)) {
-    if (debug) writeBody(color(ansi.yellow, ' freefall: script de bridge interativo ausente'));
-    return false;
-  }
-  if (!process.env.RDC_FREEFALL_COMMAND && !fs.existsSync(freefallManagedRuntime)) {
-    if (debug) writeBody(color(ansi.yellow, ' freefall: runtime não instalado'));
-    return false;
-  }
-
-  fs.mkdirSync(freefallInteractiveDir, { recursive: true });
-  const launched = spawn(process.execPath, [freefallInteractiveScript], {
-    cwd: root,
-    env: {
-      ...process.env,
-      RDC_FREEFALL_COMMAND: freefallRuntime,
-    },
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  freefallBridgeChild = launched;
-  freefallStartedAt = Date.now();
-
-  launched.stdout?.setEncoding('utf8');
-  launched.stdout?.on('data', chunk => {
-    if (debug && freefallBridgeChild === launched) {
-      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
-        writeBody(color(ansi.gray, ' [freefall] ' + cleanAnsi(line)));
-      }
-    }
-  });
-  launched.stderr?.setEncoding('utf8');
-  launched.stderr?.on('data', chunk => {
-    if (debug && freefallBridgeChild === launched) {
-      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
-        writeBody(color(ansi.gray, ' [freefall] ' + cleanAnsi(line)));
-      }
-    }
-  });
-
-  launched.on('error', error => {
-    if (freefallBridgeChild !== launched) return;
-    freefallBridgeChild = null;
-    writeBody(color(ansi.red, ' freefall bridge: ' + String(error)));
-    scheduleFreefallReconnect();
-    drawChrome(true);
-  });
-
-  launched.on('exit', code => {
-    if (freefallBridgeChild !== launched) return;
-    freefallBridgeChild = null;
-    if (!shuttingDown && code !== 0) {
-      writeBody(color(ansi.yellow, ` freefall bridge encerrou (exit ${code ?? '?'})`));
-    }
-    scheduleFreefallReconnect();
-    drawChrome(true);
-  });
-
-  drawChrome(true);
-  return true;
-}
-
-function stopFreefallInteractiveBridge() {
-  if (freefallRetryTimer) clearTimeout(freefallRetryTimer);
-  freefallRetryTimer = null;
-  const active = freefallBridgeChild;
-  freefallBridgeChild = null;
-  if (active?.pid) killProcessTree(active.pid);
-  drawChrome(true);
-}
-
-function startVoice(once = false, ptt = false) {
-  if (voiceChild && voiceChild.exitCode === null) {
-    printVoiceStatus();
-    return true;
-  }
-
-  if (!fs.existsSync(voicePython) || !fs.existsSync(voiceScript)) {
-    voiceState = 'setup';
-    voiceDetail = !fs.existsSync(voicePython)
-      ? 'runtime ausente; execute scripts/setup-voice.ps1'
-      : 'listener ausente';
-    drawChrome(true);
-    writeBody(color(ansi.yellow, ' voice setup: ' + voiceDetail));
-    return false;
-  }
-
-  fs.mkdirSync(voiceDir, { recursive: true });
-  voiceState = 'starting';
-  voiceStopping = false;
-  voiceDetail = 'iniciando listener';
-  voiceStdoutBuffer = '';
-  drawChrome(true);
-
-  const args = [
-    voiceScript,
-    '--status-file', voiceStatusFile,
-    '--wake-word', voiceWakeWord,
-    '--model', voiceModel,
-    '--language', process.env.RDC_VOICE_LANGUAGE || 'pt',
-  ];
-  if (once) args.push('--once');
-  if (ptt) args.push('--ptt');
-  if (voiceDevice) args.push('--device', voiceDevice);
-  if (process.env.RDC_VOICE_THRESHOLD) args.push('--threshold', process.env.RDC_VOICE_THRESHOLD);
-
-  let launched;
-  try {
-    launched = spawn(voicePython, args, {
-      cwd: root,
-      env: process.env,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  } catch (error) {
-    voiceState = 'error';
-    voiceDetail = String(error);
-    drawChrome(true);
-    writeBody(color(ansi.red, ' voice: ' + voiceDetail));
-    return false;
-  }
-
-  voiceChild = launched;
-
-  launched.stdout.setEncoding('utf8');
-  launched.stdout.on('data', chunk => {
-    if (voiceChild !== launched) return;
-    voiceStdoutBuffer += chunk;
-    const lines = voiceStdoutBuffer.split(/\r?\n/);
-    voiceStdoutBuffer = lines.pop() || '';
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        handleVoiceEvent({ ...JSON.parse(line), once, ptt });
-      } catch {
-        if (debug) writeBody(color(ansi.gray, ' [voice] ' + cleanAnsi(line)));
-      }
-    }
-  });
-
-  launched.stderr.setEncoding('utf8');
-  launched.stderr.on('data', chunk => {
-    if (debug && voiceChild === launched) {
-      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
-        writeBody(color(ansi.gray, ' [voice] ' + cleanAnsi(line)));
-      }
-    }
-  });
-
-  launched.on('error', error => {
-    if (voiceChild !== launched) return;
-    voiceState = 'error';
-    voiceDetail = String(error);
-    drawChrome(true);
-  });
-
-  launched.on('exit', code => {
-    if (voiceChild !== launched) return;
-    voiceChild = null;
-    if (voiceStopping || code === 0) {
-      voiceState = 'off';
-      voiceDetail = '';
-    } else {
-      voiceState = 'error';
-      voiceDetail = `listener encerrou (exit ${code ?? '?'})`;
-      writeBody(color(ansi.red, ' voice: ' + voiceDetail));
-    }
-    voiceStopping = false;
-    drawChrome(true);
-  });
-
-  return true;
-}
-
-function stopVoice() {
-  if (!voiceChild) {
-    voiceState = 'off';
-    voiceDetail = '';
-    drawChrome(true);
-    return;
-  }
-  const active = voiceChild;
-  voiceChild = null;
-  voiceStopping = true;
-  if (active.pid) killProcessTree(active.pid);
-  voiceState = 'off';
-  voiceDetail = '';
-  drawChrome(true);
-  writeBody(color(ansi.gray, ' voice desativada'));
-}
-
-function listVoiceDevices() {
-  if (!fs.existsSync(voicePython) || !fs.existsSync(voiceScript)) {
-    voiceState = 'setup';
-    voiceDetail = 'runtime ausente; execute scripts/setup-voice.ps1';
-    drawChrome(true);
-    writeBody(color(ansi.yellow, ' voice setup: ' + voiceDetail));
-    return;
-  }
-  const result = spawnSync(voicePython, [
-    voiceScript,
-    '--status-file', voiceStatusFile,
-    '--list-devices',
-  ], {
-    cwd: root,
-    env: process.env,
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 15000,
-  });
-  if (result.error || result.status !== 0) {
-    writeBody(color(ansi.red, ' voice devices: ' + (result.error?.message || result.stderr || 'falha')));
-    return;
-  }
-  writeBody(color(ansi.cyan, ' VOICE DEVICES'));
-  for (const line of String(result.stdout || '').split(/\r?\n/).filter(Boolean)) {
-    try {
-      const item = JSON.parse(line);
-      writeBody(`    [${item.index}] ${item.name} · ${item.sampleRate}Hz · ${item.inputChannels}ch`);
-    } catch {}
-  }
-}
-
-function handleLocalChatCommand(text) {
-  const trimmed = String(text || '').trim();
-  if (/^\/freefall(?:\s+status)?$/i.test(trimmed)) {
-    try {
-      const status = JSON.parse(fs.readFileSync(freefallInteractiveStatusFile, 'utf8'));
-      writeBody(' FREEFALL · ' + freefallInteractiveStatus());
-      writeBody(`    Fila: ${status.queueDepth ?? 0} | Processando: ${status.processing ? 'sim' : 'não'} | Parando: ${status.stopping ? 'sim' : 'não'}`);
-      const metrics = status.metrics;
-      if (metrics) {
-        writeBody(`    RPC finalizadas: ${metrics.completed} | Falhas: ${metrics.failed}`);
-        writeBody(`    Média fila: ${metrics.averageQueueMs ?? '-'} ms | Execução: ${metrics.averageExecutionMs ?? '-'} ms`);
-        if (metrics.last) writeBody(`    Última: ${metrics.last.tool} | Fila: ${metrics.last.queueMs} ms | RPC: ${metrics.last.executionMs} ms`);
-      }
-      const recovered = Array.isArray(status.recoveredRequests) ? status.recoveredRequests : [];
-      writeBody(`    Recuperadas: ${recovered.length}`);
-      for (const item of recovered.slice(-10)) {
-        writeBody(`    ${String(item.id).slice(0, 40)} · ${String(item.tool).slice(0, 40)} · ${item.state === 'not_started' ? 'não iniciada' : 'resultado desconhecido'}`);
-      }
-    } catch {
-      writeBody(' Freefall: status indisponível.');
-    }
-    return true;
-  }
-  if (!/^\/voice(?:\s|$)/i.test(trimmed)) return false;
-
-  const parts = trimmed.split(/\s+/);
-  const action = (parts[1] || 'status').toLowerCase();
-  const value = parts.slice(2).join(' ').trim();
-
-  if (action === 'ptt') {
-    if (voiceChild) {
-      writeBody(' voice: use /voice off antes de ativar F8');
-      return true;
-    }
-    startVoice(false, true);
-    return true;
-  }
-  if (action === 'talk') {
-    if (voiceChild) {
-      writeBody(color(ansi.yellow, ' voice: encerre a captura atual com /voice off'));
-      return true;
-    }
-    startVoice(true);
-    return true;
-  }
-  if (action === 'on' || action === 'start') {
-    startVoice();
-    return true;
-  }
-  if (action === 'off' || action === 'stop') {
-    stopVoice();
-    return true;
-  }
-  if (action === 'status') {
-    printVoiceStatus();
-    return true;
-  }
-  if (action === 'devices') {
-    listVoiceDevices();
-    return true;
-  }
-  if (action === 'wake') {
-    if (!value) {
-      writeBody(color(ansi.yellow, ' uso: /voice wake <palavra>'));
-      return true;
-    }
-    const wasRunning = Boolean(voiceChild);
-    if (wasRunning) stopVoice();
-    voiceWakeWord = value.toLowerCase() === 'off' ? '' : value;
-    writeBody(color(ansi.gray, ` wake word: ${voiceWakeWord || 'desativada'}`));
-    if (wasRunning) startVoice();
-    drawChrome(true);
-    return true;
-  }
-  if (action === 'device') {
-    const wasRunning = Boolean(voiceChild);
-    if (wasRunning) stopVoice();
-    voiceDevice = value;
-    writeBody(color(ansi.gray, ` voice device: ${voiceDevice || 'auto'}`));
-    if (wasRunning) startVoice();
-    drawChrome(true);
-    return true;
-  }
-  if (action === 'model') {
-    if (!value) {
-      writeBody(color(ansi.yellow, ' uso: /voice model <tiny|base|small|...>'));
-      return true;
-    }
-    const wasRunning = Boolean(voiceChild);
-    if (wasRunning) stopVoice();
-    voiceModel = value;
-    writeBody(color(ansi.gray, ` voice model: ${voiceModel}`));
-    if (wasRunning) startVoice();
-    drawChrome(true);
-    return true;
-  }
-
-  writeBody(color(
-    ansi.gray,
-    ' /voice talk | on | off | status | devices | device <id/nome> | wake <palavra|off> | model <nome>'
-  ));
-  return true;
-}
-
-
-function wrapAssistantText(text) {
-  const width = Math.max(28, terminalCols() - 8);
-  const source = cleanAnsi(String(text ?? '')).replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
-  const out = [];
-
-  for (const rawLine of source.split('\n')) {
-    if (!rawLine.trim()) {
-      if (out.length && out[out.length - 1] !== '') out.push('');
-      continue;
-    }
-
-    const bullet = rawLine.match(/^(\s*(?:[-*+] |\d+[.)] ))(.*)$/);
-    const firstPrefix = bullet ? bullet[1] : '';
-    const hangingPrefix = bullet ? ' '.repeat(firstPrefix.length) : '';
-    const words = (bullet ? bullet[2] : rawLine.trim()).split(/\s+/);
-    let line = firstPrefix;
-
-    for (const word of words) {
-      const spacer = line.trim().length ? ' ' : '';
-      if ((line + spacer + word).length > width && line.trim().length) {
-        out.push(line);
-        line = hangingPrefix + word;
-      } else {
-        line += spacer + word;
-      }
-    }
-    out.push(line);
-  }
-
-  while (out.length && out[out.length - 1] === '') out.pop();
-  return out;
-}
-
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-async function animateAssistantReply(text) {
-  const lines = wrapAssistantText(text);
-  const totalChars = lines.reduce((sum, line) => sum + Array.from(line).length, 0);
-  const charsPerTick = Math.max(1, Math.ceil(totalChars / 420));
-
-  writeBody('');
-  writeBody(' ' + color(ansi.green, 'ASSISTANT'));
-
-  for (const line of lines) {
-    if (!line) {
-      pushHistoryLine('');
-      renderViewport();
-      await sleep(55);
-      continue;
-    }
-
-    const chars = Array.from(line);
-    const historyIndex = historyLines.length;
-    historyLines.push('    ');
-    followTail = true;
-
-    for (let index = 0; index < chars.length; index += charsPerTick) {
-      const visible = chars.slice(0, Math.min(chars.length, index + charsPerTick)).join('');
-      historyLines[historyIndex] = '    ' + visible + color(ansi.dim, '▌');
-      renderViewport();
-
-      const last = visible.at(-1);
-      await sleep(/[.!?;:,]/.test(last || '') ? 28 : 14);
-    }
-
-    historyLines[historyIndex] = '    ' + chars.join('');
-    renderViewport();
-    await sleep(20);
-  }
-
-  writeBody('');
-}
-
-async function drainAssistantReplies() {
-  if (assistantTyping) return;
-  assistantTyping = true;
-  try {
-    while (assistantReplyQueue.length) {
-      const reply = assistantReplyQueue.shift();
-      await animateAssistantReply(reply.text);
-    }
-  } finally {
-    assistantTyping = false;
-  }
-}
-
-function queueAssistantReply(reply) {
-  assistantReplyQueue.push(reply);
-  void drainAssistantReplies();
-}
-
-
-function pollTerminalAcks() {
-  if (!fs.existsSync(chatAcksFile)) return;
-  const stat = fs.statSync(chatAcksFile);
-  if (stat.size <= ackOffset) return;
-
-  const fd = fs.openSync(chatAcksFile, 'r');
-  try {
-    const length = stat.size - ackOffset;
-    const buffer = Buffer.alloc(length);
-    fs.readSync(fd, buffer, 0, length, ackOffset);
-    ackOffset = stat.size;
-
-    const combined = partialAckLine + buffer.toString('utf8');
-    const lines = combined.split(/\r?\n/);
-    partialAckLine = lines.pop() || '';
-
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const ack = JSON.parse(line);
-        if (!ack?.messageId) continue;
-        setChatMessageStatus(String(ack.messageId), 'waiting');
-      } catch {}
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function checkChatMessageTimeouts() {
-  const now = Date.now();
-
-  for (const state of chatMessageStates.values()) {
-    if (state.status === 'pending' && now - state.createdAt >= CHAT_PENDING_TIMEOUT_MS) {
-      setChatMessageStatus(state.id, 'error');
-      continue;
-    }
-
-    if (
-      state.status === 'waiting' &&
-      state.acknowledgedAt &&
-      now - state.acknowledgedAt >= CHAT_RESPONSE_TIMEOUT_MS
-    ) {
-      setChatMessageStatus(state.id, 'error');
-    }
-  }
-}
-
-function pollTerminalReplies() {
-  if (!fs.existsSync(chatRepliesFile)) return;
-  const stat = fs.statSync(chatRepliesFile);
-  if (stat.size <= replyOffset) return;
-
-  const fd = fs.openSync(chatRepliesFile, 'r');
-  try {
-    const length = stat.size - replyOffset;
-    const buffer = Buffer.alloc(length);
-    fs.readSync(fd, buffer, 0, length, replyOffset);
-    replyOffset = stat.size;
-    const combined = partialReplyLine + buffer.toString('utf8');
-    const lines = combined.split(/\r?\n/);
-    partialReplyLine = lines.pop() || '';
-
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const reply = JSON.parse(line);
-        if (!reply?.text) continue;
-        if (reply.messageId) setChatMessageStatus(String(reply.messageId), 'received');
-        queueAssistantReply({
-          messageId: reply.messageId,
-          text: String(reply.text),
-        });
-      } catch {}
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function handleChatInputKey(key) {
-  if (!chatInputMode) return false;
-
-  if (key === '\u001b') {
-    chatInputMode = false;
-    chatInput = '';
-    drawChrome(true);
-    return true;
-  }
-
-  if (key === '\r' || key === '\n') {
-    const text = chatInput.trim();
-    chatInputMode = false;
-    chatInput = '';
-    drawChrome(true);
-    if (text && !handleLocalChatCommand(text)) enqueueTerminalMessage(text);
-    return true;
-  }
-
-  if (key === '\u007f' || key === '\b') {
-    chatInput = chatInput.slice(0, -1);
-    drawChrome(true);
-    return true;
-  }
-
-  if (!key.startsWith('\u001b') && key >= ' ' && key !== '\u007f') {
-    chatInput += key;
-    drawChrome(true);
-    return true;
-  }
-
-  return true;
-}
-
 function headline(icon, event, label, extra = '') {
   const ts = color(ansi.gray, time(event.timestamp));
   const tool = color(ansi.cyan, label);
@@ -1306,15 +506,8 @@ function printWifi(event) {
   writeBody('');
 }
 
-const CHAT_BRIDGE_TOOLS = new Set([
-  'rdc_chat_bridge',
-  'rdc_terminal_next_message',
-  'rdc_terminal_ack_message',
-  'rdc_terminal_reply',
-]);
-
 function printStart(event) {
-  if (!debug && (event.origin === 'ui' || CHAT_BRIDGE_TOOLS.has(event.tool))) return;
+  if (!debug && event.origin === 'ui') return;
 
   const args = event.args || {};
   const icon = color(ansi.yellow, '●');
@@ -1380,7 +573,7 @@ function printStart(event) {
 }
 
 function printFinish(event) {
-  if (!debug && (event.origin === 'ui' || CHAT_BRIDGE_TOOLS.has(event.tool))) return;
+  if (!debug && event.origin === 'ui') return;
 
   if (event.category === 'wifi' && event.status === 'success') {
     printWifi(event);
@@ -1470,7 +663,6 @@ function readNewEvents() {
 
 function pollEvents() {
   for (const event of readNewEvents()) {
-    if (!debug && CHAT_BRIDGE_TOOLS.has(event.tool)) continue;
 
     if (event.status === 'started') {
       sessionStats.started += 1;
@@ -1538,20 +730,11 @@ function cleanup(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
 
-  if (voiceChild) stopVoice();
-  stopFreefallInteractiveBridge();
   if (child?.pid) killProcessTree(child.pid);
 
   try {
     if (fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, 'utf8').trim()) === process.pid) {
       fs.unlinkSync(pidFile);
-    }
-  } catch {}
-
-  try {
-    if (fs.existsSync(chatActiveSessionFile)) {
-      const active = JSON.parse(fs.readFileSync(chatActiveSessionFile, 'utf8'));
-      if (active?.sessionId === chatSessionId) fs.unlinkSync(chatActiveSessionFile);
     }
   } catch {}
 
@@ -1667,24 +850,7 @@ if (demo) {
     process.stdin.resume();
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', key => {
-      if (handleChatInputKey(key)) return;
       if (key === '\u0003' || key.toLowerCase() === 'q') cleanup(0);
-      if (key.toLowerCase() === 'i') {
-        chatInputMode = true;
-        chatInput = '';
-        drawChrome(true);
-        return;
-      }
-      if (key.toLowerCase() === 't') {
-        if (!voiceChild) startVoice(true);
-        else printVoiceStatus();
-        return;
-      }
-      if (key.toLowerCase() === 'v') {
-        if (voiceChild) stopVoice();
-        else startVoice();
-        return;
-      }
       if (handleNavigationKey(key)) return;
       if (key.toLowerCase() === 'd') {
         debug = !debug;
@@ -1701,27 +867,18 @@ if (demo) {
     });
   }
 
-  startFreefallInteractiveBridge();
-  if (voiceRequested) startVoice();
 
   checkHealth();
   const healthTimer = setInterval(() => {
-    checkFreefallWatchdog();
     checkHealth();
   }, 1000);
   const eventTimer = setInterval(pollEvents, 120);
-  const ackTimer = setInterval(pollTerminalAcks, 120);
-  const replyTimer = setInterval(pollTerminalReplies, 120);
-  const chatTimeoutTimer = setInterval(checkChatMessageTimeouts, 500);
 
   process.on('SIGINT', () => cleanup(0));
   process.on('SIGTERM', () => cleanup(0));
   process.on('exit', () => {
     clearInterval(healthTimer);
     clearInterval(eventTimer);
-    clearInterval(ackTimer);
-    clearInterval(replyTimer);
-    clearInterval(chatTimeoutTimer);
     try { raw.end(); } catch {}
   });
 }
