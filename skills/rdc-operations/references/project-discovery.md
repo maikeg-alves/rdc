@@ -1,0 +1,4 @@
+# Descoberta de projetos
+Localize a raiz e instruÃ§Ãµes especÃ­ficas (AGENTS.md, README, documentaÃ§Ã£o). Identifique manifests, lockfiles, configuraÃ§Ãµes, linguagem, frameworks, dependÃªncias, scripts, arquitetura, mÃ³dulos, integraÃ§Ãµes, autenticaÃ§Ã£o, banco e testes relevantes. Verifique o estado Git quando pertinente e preserve mudanÃ§as existentes.
+Leia progressivamente: instruÃ§Ãµes â†’ estrutura â†’ manifests â†’ script de contexto â†’ documentaÃ§Ã£o â†’ cÃ³digo relevante â†’ dependÃªncias â†’ testes. Ignore inicialmente node_modules, .git, dist, build, .next, coverage, caches, binÃ¡rios e logs extensos. NÃ£o carregue Base64 ou SVGs grandes sem necessidade.
+Cada projeto Ã© independente. Ao alternar, confirme raiz e convenÃ§Ãµes. Em tarefas multiprojeto, valide os contratos entre componentes. NÃ£o encerre apÃ³s descobrir o projeto.

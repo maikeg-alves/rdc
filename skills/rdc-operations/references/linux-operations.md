@@ -1,0 +1,2 @@
+# Linux
+Confirme distribuiÃ§Ã£o, shell, usuÃ¡rio, diretÃ³rio e permissÃµes quando pertinentes. Prefira ferramentas RDC especializadas disponÃ­veis. Use terminal remoto para scripts e diagnÃ³sticos que realmente precisem dele. NÃ£o presuma Bash, systemd, sudo ou acesso root. Consulte estado de serviÃ§os e logs relevantes antes de alterar configuraÃ§Ãµes. NÃ£o execute comandos destrutivos, mudanÃ§as crÃ­ticas de rede, reinicializaÃ§Ãµes ou intervenÃ§Ãµes em produÃ§Ã£o sem autorizaÃ§Ã£o especÃ­fica. Confira cÃ³digos de saÃ­da e acompanhe sessÃµes longas.

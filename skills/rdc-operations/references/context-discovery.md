@@ -1,0 +1,6 @@
+# ContextualizaÃ§Ã£o
+Em Node.js, leia package.json e verifique scripts.start:context. Inspecione o comando e scripts encadeados, efeitos e gerenciador real. Se seguro e Yarn for utilizado, execute `yarn start:context` no diretÃ³rio correto pelo RDC. Para outro gerenciador confirmado, use o equivalente. Acompanhe a saÃ­da e leia os arquivos gerados pertinentes. NÃ£o instale dependÃªncias nem crie scripts automaticamente. Confirme informaÃ§Ãµes no cÃ³digo atual.
+
+## Alternativa obrigatÃ³ria
+Se o script nÃ£o existir, falhar ou for inseguro, use diretamente o RDC: liste estrutura, leia manifests e documentaÃ§Ã£o, identifique pontos de entrada, mÃ³dulos, controllers, services, repositories, componentes, rotas, modelos, integraÃ§Ãµes, autenticaÃ§Ã£o e testes conforme o objetivo. Pesquise sÃ­mbolos e implementaÃ§Ãµes semelhantes; siga dependÃªncias relevantes. Consolide fatos, caminhos, riscos e lacunas internamente. Contexto suficiente Ã© o objetivo, nÃ£o leitura integral do projeto.
+Para infraestrutura, identifique SO, serviÃ§os, processos, configuraÃ§Ãµes, permissÃµes e logs pertinentes. NÃ£o faÃ§a auditoria indiscriminada. NÃ£o crie arquivos permanentes de contexto sem necessidade e autorizaÃ§Ã£o.

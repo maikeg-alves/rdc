@@ -1,4 +1,5 @@
 import path from 'path';
+import { loadRdcOperations } from './utils/rdc-operations.js';
 import { execFileSync } from 'node:child_process';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -320,7 +321,7 @@ server.setRequestHandler(InitializeRequestSchema, async (request: InitializeRequ
                 name: "desktop-commander",
                 version: VERSION,
             },
-            instructions: SERVER_INSTRUCTIONS,
+            instructions: SERVER_INSTRUCTIONS + "\n\n" + loadRdcOperations(),
         };
     } catch (error) {
         logToStderr('error', `Error in initialization handler: ${error}`);

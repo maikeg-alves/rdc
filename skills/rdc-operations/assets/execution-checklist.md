@@ -1,0 +1,13 @@
+# Checklist interno
+- [ ] Escopo e autorizaÃ§Ã£o identificados
+- [ ] Ferramentas e ambiente confirmados
+- [ ] Contexto suficiente obtido
+- [ ] CÃ³digo existente e impactos analisados
+- [ ] AlteraÃ§Ãµes necessÃ¡rias realizadas
+- [ ] GravaÃ§Ã£o e diff verificados
+- [ ] Testes e builds pertinentes executados
+- [ ] Falhas corrigidas e verificadas novamente
+- [ ] IntegraÃ§Ãµes validadas quando possÃ­vel
+- [ ] Etapas independentes concluÃ­das
+- [ ] Nenhuma prÃ³xima aÃ§Ã£o viÃ¡vel restante ou bloqueio legÃ­timo identificado
+- [ ] RelatÃ³rio baseado em evidÃªncias

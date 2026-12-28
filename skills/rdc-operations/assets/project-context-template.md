@@ -1,0 +1,12 @@
+# Contexto interno do projeto
+- Objetivo e escopo:
+- MÃ¡quina / SO / shell:
+- Raiz e instruÃ§Ãµes:
+- Stack / gerenciador:
+- Script de contexto e resultado:
+- Arquitetura e arquivos relevantes:
+- Fluxos e contratos:
+- ImplementaÃ§Ãµes reutilizÃ¡veis:
+- Estado Git e mudanÃ§as existentes:
+- Riscos e lacunas:
+- EvidÃªncias verificadas:

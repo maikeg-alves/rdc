@@ -1,0 +1,3 @@
+# Windows
+Confirme que a mÃ¡quina remota Ã© Windows e descubra ferramentas MCP especÃ­ficas para processos, serviÃ§os, registro, rede e arquivos, se disponÃ­veis. Prefira-as para operaÃ§Ãµes que suportam. NÃ£o confunda terminal remoto com terminal da IA.
+Quando necessÃ¡rio, confirme PowerShell ou CMD, diretÃ³rio e versÃ£o. Use caminhos absolutos e aspas adequadas. Em PowerShell, prefira caminhos literais para arquivos e verifique `$LASTEXITCODE` para executÃ¡veis externos. NÃ£o aplique sintaxe Bash indiscriminadamente. Para processos demorados, acompanhe a sessÃ£o RDC. NÃ£o presuma privilÃ©gios administrativos. AlteraÃ§Ãµes crÃ­ticas de serviÃ§os, registro, firewall ou reinicializaÃ§Ã£o exigem autorizaÃ§Ã£o especÃ­fica.
