@@ -5,6 +5,7 @@ import path from 'path';
 import http from 'http';
 import { spawn, spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import { readInsomniaStatus } from './insomnia-status.mjs';
 
 const home = os.homedir();
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -129,6 +130,7 @@ let followTail = true;
 let tunnelState = demo ? 'online' : 'connecting';
 let mcpState = demo ? 'ready' : 'starting';
 let chromeState = demo ? 'ready' : (fs.existsSync(chromeDevToolsPortFile) ? 'ready' : 'setup');
+let insomniaState = demo ? 'ONLINE' : readInsomniaStatus(logDir).state;
 let healthDetail = demo ? 'readyz HTTP 200 · local' : 'iniciando tunnel-client...';
 let lastTunnelLine = '';
 let shuttingDown = false;
@@ -249,7 +251,7 @@ function drawChrome(force = false) {
     ? duration(Date.now() - sessionStats.currentSince)
     : '';
   const key = JSON.stringify([
-    tunnelState, mcpState, chromeState, healthDetail, debug,
+    tunnelState, mcpState, chromeState, insomniaState, healthDetail, debug,
     terminalCols(), terminalRows(), uptime, sessionStats
   ]);
   if (!force && key === headerKey) return;
@@ -264,6 +266,7 @@ function drawChrome(force = false) {
   const chromeBadge = chromeState === 'ready'
     ? color(ansi.green, '● READY')
     : color(ansi.yellow, '● SETUP');
+  const insomniaBadge = color(insomniaState === 'ONLINE' ? ansi.green : insomniaState === 'ERROR' ? ansi.red : insomniaState === 'READY' ? ansi.cyan : ansi.yellow, '\u25cf ' + insomniaState);
   const modeBadge = color(debug ? ansi.yellow : ansi.cyan, debug ? 'DEBUG' : 'AGENT');
   const ramUsedGb = ((os.totalmem() - os.freemem()) / 1024 / 1024 / 1024).toFixed(1);
   const ramTotalGb = (os.totalmem() / 1024 / 1024 / 1024).toFixed(1);
@@ -288,6 +291,7 @@ function drawChrome(force = false) {
     color(ansi.dim, 'Tunnel') + ' ' + stateBadge(tunnelState) + '   ' +
     color(ansi.dim, 'MCP') + ' ' + stateBadge(mcpState, 'mcp') + '   ' +
     color(ansi.dim, 'Chrome') + ' ' + chromeBadge + '   ' +
+    color(ansi.dim, 'Insomnia') + ' ' + insomniaBadge + '   ' +
     color(ansi.dim, 'Guard') + ' ' + color(ansi.green, '● SAFE') + '   ' +
     color(ansi.dim, 'Mode') + ' ' + modeBadge
   );
@@ -691,6 +695,7 @@ function checkHealth() {
     ? 'ready'
     : 'setup';
 
+  insomniaState = readInsomniaStatus(logDir).state;
   const req = http.get(healthUrl, { timeout: 800 }, res => {
     let body = '';
     res.setEncoding('utf8');
@@ -782,7 +787,7 @@ function runDemo() {
     },
   });
 
-  if (!tty) process.exit(0);
+  if (!tty) { console.log('Insomnia \u25cf ' + insomniaState + ' (demo)'); process.exit(0); }
 }
 
 if (demo) {

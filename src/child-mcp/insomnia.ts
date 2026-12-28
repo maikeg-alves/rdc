@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -5,6 +8,23 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const require = createRequire(import.meta.url);
 let client: Client | undefined;
 let connecting: Promise<Client> | undefined;
+const statusFile = path.join(process.env.RDC_LOG_DIR || path.join(os.homedir(), '.rdc', 'logs'), 'insomnia-status.json');
+let heartbeat: ReturnType<typeof setInterval> | undefined;
+function publishState(state: 'READY' | 'STARTING' | 'ONLINE' | 'ERROR') {
+    const temporary = statusFile + '.' + process.pid + '.tmp';
+    try {
+        fs.mkdirSync(path.dirname(statusFile), { recursive: true });
+        fs.writeFileSync(temporary, JSON.stringify({ state, pid: process.pid, updatedAt: Date.now() }));
+        fs.renameSync(temporary, statusFile);
+    } catch { try { fs.unlinkSync(temporary); } catch {} }
+}
+function stopHeartbeat() { if (heartbeat) clearInterval(heartbeat); heartbeat = undefined; }
+function monitorConnection() {
+    stopHeartbeat();
+    publishState('ONLINE');
+    heartbeat = setInterval(() => { if (client) publishState('ONLINE'); }, 2000);
+    heartbeat.unref();
+}
 const secretKey = /authorization|password|passwd|secret|token|cookie|api[-_]?key|credential/i;
 function redact(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(redact);
@@ -26,6 +46,7 @@ function status() {
 async function connect(): Promise<Client> {
     if (client) return client;
     if (connecting) return connecting;
+    publishState('STARTING');
     connecting = (async () => {
         const candidate = new Client({ name: 'rdc-insomnia', version: '1.0.0' });
         const env = Object.fromEntries(Object.entries(process.env).filter(([key,val]) =>
@@ -33,11 +54,11 @@ async function connect(): Promise<Client> {
         const transport = new StdioClientTransport({ command: process.execPath, args: [entry()], env, stderr: 'pipe' });
         // Drain child stderr without recording potentially sensitive content.
         transport.stderr?.on('data', () => {});
-        candidate.onclose = () => { if (client === candidate) client = undefined; };
-        try { await candidate.connect(transport, { timeout: 15000 }); client = candidate; return candidate; }
+        candidate.onclose = () => { if (client === candidate) { client = undefined; stopHeartbeat(); publishState('READY'); } };
+        try { await candidate.connect(transport, { timeout: 15000 }); client = candidate; monitorConnection(); return candidate; }
         catch (error) { await transport.close().catch(() => {}); throw error; }
     })();
-    try { return await connecting; } finally { connecting = undefined; }
+    try { return await connecting; } catch (error) { publishState('ERROR'); throw error; } finally { connecting = undefined; }
 }
 const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
 const failure = (message: string) => ({ ...json({ error: message }), isError: true });
@@ -81,4 +102,4 @@ async function dispatch(input: Record<string, unknown>) {
         return { content: sanitized, isError: result.isError === true };
     } catch { return failure('Insomnia operation failed or timed out. Inspect current state before retrying; execution outcome may be unknown.'); }
 }
-export async function closeInsomnia() { const current = client; client = undefined; await current?.close(); }
+export async function closeInsomnia() { const current = client; client = undefined; stopHeartbeat(); publishState('READY'); await current?.close(); }
