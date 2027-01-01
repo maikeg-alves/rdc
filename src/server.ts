@@ -1,4 +1,5 @@
 import path from 'path';
+import { hostname } from 'node:os';
 import { loadRdcOperations, loadInsomniaOperations } from './utils/rdc-operations.js';
 import { execFileSync } from 'node:child_process';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -1306,7 +1307,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         // logToStderr('debug', `Returning ${filteredTools.length + chromeTools.length} tools for client: ${currentClient?.name || 'unknown'}`);
 
         return {
-            tools: [...filteredTools, ...chromeTools, ...powershellTools],
+            tools: [...filteredTools, ...chromeTools, ...powershellTools, {
+                name: 'rdc_machine_identity',
+                description: 'Return the hostname and platform of this RDC machine.',
+                inputSchema: { type: 'object' as const, properties: {}, additionalProperties: false },
+                annotations: { readOnlyHint: true }
+            }],
         };
     } catch (error) {
         logToStderr('error', `Error in list_tools request handler: ${error}`);
@@ -1437,6 +1443,9 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         } else if (isChromeTool(name)) {
             result = await callChromeTool(name, args as Record<string, unknown> | undefined);
         } else switch (name) {
+            case "rdc_machine_identity":
+                result = { content: [{ type: 'text', text: JSON.stringify({ hostname: hostname(), platform: process.platform }) }] };
+                break;
             // Config tools
             case "get_config":
                 try {

@@ -1,0 +1,17 @@
+{
+  "nodes": [
+    {
+      "id": "maike",
+      "label": "DESKTOP-SEJ97DN",
+      "transport": "local"
+    },
+    {
+      "id": "node",
+      "label": "DESKTOP-ETHNE82",
+      "transport": "ssh",
+      "host": "DESKTOP-ETHNE82",
+      "expectedHostname": "DESKTOP-ETHNE82",
+      "remoteCommand": "node C:/Users/USUARIO/Projects/rdc/dist/index.js --no-onboarding"
+    }
+  ]
+}

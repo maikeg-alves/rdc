@@ -6,9 +6,9 @@ param(
 )
 
 $HomeDir = $HOME
-$RdcRoot = "C:\Users\maico\Projects\rdc"
-$TunnelExe = "C:\Users\maico\Downloads\tunnel-client-v0.0.18-windows-amd64\tunnel-client.exe"
-$ProfileFile = "C:\Users\maico\AppData\Roaming\tunnel-client\desktop-commander.yaml"
+$RdcRoot = Split-Path $PSScriptRoot -Parent
+$TunnelExe = "$HOME\Downloads\tunnel-client-v0.0.18-windows-amd64\tunnel-client.exe"
+$ProfileFile = "$env:APPDATA\tunnel-client\desktop-commander.yaml"
 $Cli = Join-Path $RdcRoot "scripts\rdc-terminal.mjs"
 $EventFile = Join-Path $HomeDir ".rdc\logs\events.jsonl"
 $RawFile = Join-Path $HomeDir ".rdc\logs\tunnel.log"
