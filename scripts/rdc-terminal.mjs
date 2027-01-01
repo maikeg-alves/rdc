@@ -811,7 +811,7 @@ if (demo) {
 
   const raw = fs.createWriteStream(rawFile, { flags: 'a' });
 
-  child = spawn(tunnelExe, ['run', '--profile-file', profileFile], {
+  child = spawn(tunnelExe, ['run', '--profile-file', profileFile, '--mcp.stdio-send-initialized-notification'], {
     env: process.env,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
