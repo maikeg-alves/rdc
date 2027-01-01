@@ -1,4 +1,5 @@
 import path from 'path';
+import { executeReadBatch, READ_BATCH_TOOLS } from './read-batch.js';
 import { hostname } from 'node:os';
 import { loadRdcOperations, loadInsomniaOperations } from './utils/rdc-operations.js';
 import { execFileSync } from 'node:child_process';
@@ -1301,13 +1302,27 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
         // Filter tools based on current client, then append optional child-MCP tools.
         const filteredTools = allTools.filter(tool => shouldIncludeTool(tool.name));
-        const chromeTools = await listChromeTools();
-        const powershellTools = await listPowerShellTools().catch(() => []);
+        const [chromeTools, powershellTools] = await Promise.all([
+            listChromeTools(),
+            listPowerShellTools().catch(() => [])
+        ]);
 
         // logToStderr('debug', `Returning ${filteredTools.length + chromeTools.length} tools for client: ${currentClient?.name || 'unknown'}`);
 
         return {
             tools: [...filteredTools, ...chromeTools, ...powershellTools, {
+                name: 'rdc_read_batch',
+                description: 'Run up to 12 independent local file reads, directory listings or metadata queries in one call. Uses the same access restrictions as the individual tools.',
+                inputSchema: { type: 'object' as const, properties: {
+                    operations: { type: 'array', minItems: 1, maxItems: 12, items: {
+                        type: 'object', properties: {
+                            tool: { type: 'string', enum: [...READ_BATCH_TOOLS] },
+                            arguments: { type: 'object', additionalProperties: true }
+                        }, required: ['tool', 'arguments'], additionalProperties: false
+                    } }
+                }, required: ['operations'], additionalProperties: false },
+                annotations: { readOnlyHint: true }
+            }, {
                 name: 'rdc_machine_identity',
                 description: 'Return the hostname and platform of this RDC machine.',
                 inputSchema: { type: 'object' as const, properties: {}, additionalProperties: false },
@@ -1443,6 +1458,13 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         } else if (isChromeTool(name)) {
             result = await callChromeTool(name, args as Record<string, unknown> | undefined);
         } else switch (name) {
+            case 'rdc_read_batch':
+                result = await executeReadBatch(args, async (tool, operationArgs) => {
+                    if (tool === 'list_directory') return handlers.handleListDirectory(operationArgs);
+                    if (tool === 'get_file_info') return handlers.handleGetFileInfo(operationArgs);
+                    return stillLoading(operationArgs.path, 'read') ?? await handlers.handleReadFile(operationArgs);
+                });
+                break;
             case "rdc_machine_identity":
                 result = { content: [{ type: 'text', text: JSON.stringify({ hostname: hostname(), platform: process.platform }) }] };
                 break;
